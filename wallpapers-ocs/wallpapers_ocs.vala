@@ -1,5 +1,5 @@
 using GLib;
-using Gtk;
+using Sit;
 using Gee;
 using Singularity;
 using Peas;
@@ -72,7 +72,7 @@ public class WallpapersOcsPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var box = new Box(Orientation.VERTICAL, 8);
         var lbl = new Label(_("Adds OCS network wallpapers (pling.com, opendesktop.org, kde-look.org) to the wallpaper browser. Requires the singularity-wallpaper-ocs helper."));
         lbl.wrap = true;

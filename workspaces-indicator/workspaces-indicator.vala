@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -37,7 +37,7 @@ public class WorkspacesIndicatorPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return new Label("Shows workspace dots in the panel.");
     }
 

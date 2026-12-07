@@ -1,7 +1,7 @@
 shared_module('sensors',
   'sensors.vala',
   'contrast.vala',
-  dependencies: [dependency('gtk4'), libsingularity_dep, system_dep, dependency('libpeas-2'), meson.get_compiler('c').find_library('m')],
+  dependencies: [dependency('sit-1'), libsingularity_dep, system_dep, dependency('libpeas-2'), meson.get_compiler('c').find_library('m')],
   c_args: ['-DGETTEXT_PACKAGE="singularity-desktop"'],
   install: true,
   install_dir: get_option('libdir') / 'singularity/plugins/sensors'

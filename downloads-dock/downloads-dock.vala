@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -164,11 +164,11 @@ namespace DownloadsDock {
 
         public Gdk.Paintable? get_icon_override(string app_id) { return null; }
 
-        public Gtk.Widget? create_suffix_widget(string app_id) {
+        public Sit.Widget? create_suffix_widget(string app_id) {
             string kind = kind_for_app(app_id);
             if (kind == "") return null;
 
-            var box = new Gtk.Box(Orientation.HORIZONTAL, 4);
+            var box = new Sit.Box(Orientation.HORIZONTAL, 4);
             box.valign = Align.CENTER;
 
             int count = 0;
@@ -177,11 +177,11 @@ namespace DownloadsDock {
                 count++;
                 if (count > 3) break;  // cap to keep dock from getting silly
 
-                var btn = new Gtk.Button();
+                var btn = new Sit.Button();
                 btn.has_frame = false;
                 btn.add_css_class("dock-suffix-bubble");
 
-                var inner = new Gtk.Box(Orientation.HORIZONTAL, 4);
+                var inner = new Sit.Box(Orientation.HORIZONTAL, 4);
                 inner.valign = Align.CENTER;
 
                 // folder-download-symbolic ships with Adwaita;
@@ -213,7 +213,7 @@ namespace DownloadsDock {
             int remaining = 0;
             foreach (var d in _active.values) if (d.kind == kind) remaining++;
             if (remaining > 3) {
-                var more = new Gtk.Label("+%d".printf(remaining - 3));
+                var more = new Sit.Label("+%d".printf(remaining - 3));
                 more.add_css_class("dock-suffix-badge");
                 box.append(more);
             }
@@ -239,7 +239,7 @@ public class DownloadsDockPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return null;
     }
 }

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -12,7 +12,7 @@ public void peas_register_types(TypeModule module) {
 public class QuickNotesPlugin : Object, Singularity.Plugin {
     private PluginContext context;
     private Box sidebar_widget;
-    private Gtk.TextView text_view;
+    private Sit.TextView text_view;
     private Singularity.Notes.NoteStore store;
     private Singularity.Notes.Note? current = null;
     private ulong store_changed_id = 0;
@@ -43,9 +43,9 @@ public class QuickNotesPlugin : Object, Singularity.Plugin {
         scroll.set_size_request(-1, 160);
         scroll.vexpand = false;
 
-        text_view = new Gtk.TextView();
+        text_view = new Sit.TextView();
         text_view.add_css_class("card");
-        text_view.wrap_mode = Gtk.WrapMode.WORD_CHAR;
+        text_view.wrap_mode = Sit.WrapMode.WORD_CHAR;
         text_view.left_margin = 8;
         text_view.right_margin = 8;
         text_view.top_margin = 8;
@@ -79,7 +79,7 @@ public class QuickNotesPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var lbl = new Label(_("Quick Notes are saved automatically and appear as a pinned note in Notes."));
         lbl.margin_top = 12;
         lbl.margin_bottom = 12;
@@ -99,7 +99,7 @@ public class QuickNotesPlugin : Object, Singularity.Plugin {
 
     private void show_text(string body) {
         if (text_view.buffer.text == body) return;
-        Gtk.TextIter it;
+        Sit.TextIter it;
         text_view.buffer.get_iter_at_mark(out it, text_view.buffer.get_insert());
         int offset = it.get_offset();
         loading = true;

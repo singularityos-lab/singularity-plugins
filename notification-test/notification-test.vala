@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 
@@ -20,7 +20,7 @@ public class NotificationTestPlugin : Object, Singularity.Plugin {
         // Nothing to cleanup
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var box = new Box(Orientation.VERTICAL, 10);
         box.append(new Label("Notification Test Plugin"));
         var btn = new Button.with_label("Send Test Notification");

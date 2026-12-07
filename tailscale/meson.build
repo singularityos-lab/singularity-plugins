@@ -1,7 +1,7 @@
 shared_module('tailscale',
   'tailscale.vala',
   dependencies: [
-    dependency('gtk4'),
+    dependency('sit-1'),
     libsingularity_dep,
     dependency('libpeas-2'),
     dependency('json-glib-1.0')

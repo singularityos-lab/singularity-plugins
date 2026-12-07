@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -201,13 +201,13 @@ namespace LauncherEntryDock {
          * dock CSS). Preferred to the suffix-area badge for unread counts:
          * always visible without hover, and doesn't push the pill wider.
          */
-        public override Gtk.Widget? create_icon_overlay(string app_id) {
+        public override Sit.Widget? create_icon_overlay(string app_id) {
             string? key = lookup_key(app_id);
             if (key == null) return null;
             var state = _by_app[key];
             if (!state.count_visible || state.count <= 0) {
                 if (state.urgent) {
-                    var dot = new Gtk.Label("!");
+                    var dot = new Sit.Label("!");
                     dot.add_css_class("launcher-entry-icon-badge");
                     dot.add_css_class("launcher-entry-urgent");
                     return dot;
@@ -215,7 +215,7 @@ namespace LauncherEntryDock {
                 return null;
             }
             string txt = state.count > 99 ? "99+" : "%lld".printf(state.count);
-            var lbl = new Gtk.Label(txt);
+            var lbl = new Sit.Label(txt);
             lbl.add_css_class("launcher-entry-icon-badge");
             if (state.urgent) lbl.add_css_class("launcher-entry-urgent");
             lbl.tooltip_text = state.urgent
@@ -224,7 +224,7 @@ namespace LauncherEntryDock {
             return lbl;
         }
 
-        public Gtk.Widget? create_suffix_widget(string app_id) {
+        public Sit.Widget? create_suffix_widget(string app_id) {
             string? key = lookup_key(app_id);
             if (key == null) return null;
             var state = _by_app[key];
@@ -233,11 +233,11 @@ namespace LauncherEntryDock {
             // [name, ellipsized] [progress ring with %].
             // Falls back to the compact "ring + badge" pair when no label.
             if (state.label != null && state.label.length > 0 && state.progress_visible) {
-                var row = new Gtk.Box(Orientation.HORIZONTAL, 8);
+                var row = new Sit.Box(Orientation.HORIZONTAL, 8);
                 row.add_css_class("dock-suffix-progress-row");
                 row.valign = Align.CENTER;
 
-                var lbl = new Gtk.Label(state.label);
+                var lbl = new Sit.Label(state.label);
                 lbl.ellipsize = Pango.EllipsizeMode.MIDDLE;
                 lbl.max_width_chars = 22;
                 lbl.halign = Align.START;
@@ -260,7 +260,7 @@ namespace LauncherEntryDock {
                 return row;
             }
 
-            var box = new Gtk.Box(Orientation.HORIZONTAL, 4);
+            var box = new Sit.Box(Orientation.HORIZONTAL, 4);
             box.valign = Align.CENTER;
 
             // Progress ring with percentage label. The count badge / urgent
@@ -286,7 +286,7 @@ namespace LauncherEntryDock {
 public class LauncherEntryDockPlugin : Object, Singularity.Plugin {
     private Singularity.PluginContext context;
     private LauncherEntryDock.Extension? extension;
-    private Gtk.CssProvider? css_provider = null;
+    private Sit.CssProvider? css_provider = null;
 
     // Plugin-owned styles. Lives here (not in libsingularity's style.css) so
     // the plugin is self-contained - drop the .so into a search path and it
@@ -313,13 +313,13 @@ public class LauncherEntryDockPlugin : Object, Singularity.Plugin {
         this.context = ctx;
         // Load our own CSS at APPLICATION priority so it sits above
         // libsingularity's theme but below user overrides.
-        css_provider = new Gtk.CssProvider();
+        css_provider = new Sit.CssProvider();
         css_provider.load_from_data(CSS.data);
         var display = Gdk.Display.get_default();
         if (display != null)
-            Gtk.StyleContext.add_provider_for_display(
+            Sit.StyleContext.add_provider_for_display(
                 display, css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+                Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
 
         extension = new LauncherEntryDock.Extension();
         context.add_dock_item_extension(extension);
@@ -334,12 +334,12 @@ public class LauncherEntryDockPlugin : Object, Singularity.Plugin {
         if (css_provider != null) {
             var display = Gdk.Display.get_default();
             if (display != null)
-                Gtk.StyleContext.remove_provider_for_display(display, css_provider);
+                Sit.StyleContext.remove_provider_for_display(display, css_provider);
             css_provider = null;
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return null;
     }
 }

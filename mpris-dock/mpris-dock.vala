@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -69,7 +69,7 @@ namespace MprisDock {
             return e != null ? e.cover : null;
         }
 
-        public Gtk.Widget? create_suffix_widget(string app_id) {
+        public Sit.Widget? create_suffix_widget(string app_id) {
             var e = entry_for(app_id);
             if (e == null) return null;
             var box = new Box(Orientation.HORIZONTAL, 2);
@@ -253,7 +253,7 @@ public class MprisDockPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return null;
     }
 }

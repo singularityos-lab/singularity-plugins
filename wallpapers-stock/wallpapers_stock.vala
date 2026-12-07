@@ -1,5 +1,5 @@
 using GLib;
-using Gtk;
+using Sit;
 using Gee;
 using Singularity;
 using Peas;
@@ -73,7 +73,7 @@ public class WallpapersStockPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var box = new Box(Orientation.VERTICAL, 8);
         var lbl = new Label(_("Adds searchable Openverse and Unsplash wallpapers to the wallpaper browser. Requires the singularity-wallpaper-openverse and singularity-wallpaper-unsplash helpers."));
         lbl.wrap = true;

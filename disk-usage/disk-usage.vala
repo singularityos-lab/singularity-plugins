@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -89,7 +89,7 @@ public class DiskUsagePlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var lbl = new Label("Shows disk usage for / and home mount points. Updates every 30 seconds.");
         lbl.margin_top = 12;
         lbl.margin_bottom = 12;

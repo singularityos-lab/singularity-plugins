@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Singularity.Widgets;
 using Peas;
@@ -28,7 +28,7 @@ public class SensorsPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return null;
     }
 }
@@ -46,7 +46,7 @@ public class SensorsPlugin : Object, Singularity.Plugin {
  * publishes, per CONTRIBUTING: headless system backends do not live in the
  * shell.
  */
-class SensorsIndicator : Gtk.Box {
+class SensorsIndicator : Sit.Box {
     // Sensor counts vary by two orders of magnitude across platforms, so
     // the detail list is capped rather than unbounded.
     private const int MAX_ROWS_PER_GROUP = 6;
@@ -67,12 +67,12 @@ class SensorsIndicator : Gtk.Box {
     private ScrolledWindow detail_scroller;
     private int detail_column_count = 1;
     private int[] detail_column_rows;
-    private static Gtk.CssProvider? compact_rows_provider = null;
-    private Gtk.CssProvider? contrast_provider = null;
+    private static Sit.CssProvider? compact_rows_provider = null;
+    private Sit.CssProvider? contrast_provider = null;
     private SensorsContrast.Palette panel_palette;
     private SensorsContrast.Palette popup_palette;
     private uint contrast_source = 0;
-    private Gtk.Widget? watched_native = null;
+    private Sit.Widget? watched_native = null;
     private ulong watched_handler = 0;
     private ulong[] settings_handlers = {};
     private SensorMonitor monitor;
@@ -129,15 +129,15 @@ class SensorsIndicator : Gtk.Box {
         // Real Adw rows, with the original compact panel density rather
         // than preferences-page group chrome and separators.
         if (compact_rows_provider == null) {
-            compact_rows_provider = new Gtk.CssProvider();
+            compact_rows_provider = new Sit.CssProvider();
             compact_rows_provider.load_from_string(
                 "row.sensors-compact-row { min-height: 0; padding: 0; " +
                 "background: transparent; border: 0; box-shadow: none; } " +
                 ".sensors-resource-section { " +
                 "border: 1px solid alpha(@text_color, 0.12); " +
                 "border-radius: 8px; padding: 8px 10px; margin-bottom: 4px; }");
-            Gtk.StyleContext.add_provider_for_display(get_display(),
-                compact_rows_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+            Sit.StyleContext.add_provider_for_display(get_display(),
+                compact_rows_provider, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
         detail_box = new Box(Orientation.VERTICAL, 4);
         detail_box.add_css_class("sensors-detail");
@@ -203,10 +203,10 @@ class SensorsIndicator : Gtk.Box {
                 schedule_contrast_refresh();
             }
         });
-        contrast_provider = new Gtk.CssProvider();
-        Gtk.StyleContext.add_provider_for_display(get_display(),
-            contrast_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
-        var gtk_settings = Gtk.Settings.get_default();
+        contrast_provider = new Sit.CssProvider();
+        Sit.StyleContext.add_provider_for_display(get_display(),
+            contrast_provider, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        var gtk_settings = Sit.Settings.get_default();
         if (gtk_settings != null) {
             settings_handlers += gtk_settings.notify["gtk-theme-name"].connect(schedule_contrast_refresh);
             settings_handlers += gtk_settings.notify["gtk-application-prefer-dark-theme"].connect(schedule_contrast_refresh);
@@ -305,7 +305,7 @@ class SensorsIndicator : Gtk.Box {
     }
 
     public override void dispose() {
-        var gtk_settings = Gtk.Settings.get_default();
+        var gtk_settings = Sit.Settings.get_default();
         if (gtk_settings != null) {
             foreach (ulong id in settings_handlers) {
                 SignalHandler.disconnect(gtk_settings, id);
@@ -318,7 +318,7 @@ class SensorsIndicator : Gtk.Box {
             contrast_source = 0;
         }
         if (contrast_provider != null) {
-            Gtk.StyleContext.remove_provider_for_display(get_display(), contrast_provider);
+            Sit.StyleContext.remove_provider_for_display(get_display(), contrast_provider);
             contrast_provider = null;
         }
         monitor.updated.disconnect(on_updated);
@@ -340,7 +340,7 @@ class SensorsIndicator : Gtk.Box {
 
     /** Find the monitor that owns the panel surface. */
     private Gdk.Monitor? panel_monitor() {
-        var window = get_root() as Gtk.Window;
+        var window = get_root() as Sit.Window;
         if (window != null) {
             var surface = window.get_surface();
             if (surface != null) {
@@ -407,7 +407,7 @@ class SensorsIndicator : Gtk.Box {
             || style.lookup_color("theme_bg_color", out rgba)) {
             return SensorsContrast.Color(rgba.red, rgba.green, rgba.blue, 1.0);
         }
-        var gtk_settings = Gtk.Settings.get_default();
+        var gtk_settings = Sit.Settings.get_default();
         bool dark = gtk_settings != null && gtk_settings.gtk_application_prefer_dark_theme;
         return dark ? SensorsContrast.Color(0.14, 0.14, 0.14) : SensorsContrast.Color(0.96, 0.96, 0.96);
     }
@@ -427,7 +427,7 @@ class SensorsIndicator : Gtk.Box {
     }
 
     private SensorsContrast.Color panel_background() {
-        var native = get_native() as Gtk.Widget;
+        var native = get_native() as Sit.Widget;
         if (native == null || native.has_css_class("flat-panel")) {
             return theme_background();
         }
@@ -480,7 +480,7 @@ class SensorsIndicator : Gtk.Box {
 
     private void watch_panel_background() {
         unwatch_panel_background();
-        watched_native = get_native() as Gtk.Widget;
+        watched_native = get_native() as Sit.Widget;
         if (watched_native == null) {
             return;
         }
@@ -692,7 +692,7 @@ class SensorsIndicator : Gtk.Box {
     // Singularity.Widgets.PreferencesRow is the native row container.
     // Custom compact content preserves the name/heat/value layout and
     // label width cap.
-    private void append_compact_row(Gtk.Widget content) {
+    private void append_compact_row(Sit.Widget content) {
         var row = new PreferencesRow();
         row.activatable = false;
         row.selectable = false;
@@ -702,7 +702,7 @@ class SensorsIndicator : Gtk.Box {
     }
 
     private static void clear_box(Box box) {
-        Gtk.Widget? child = box.get_first_child();
+        Sit.Widget? child = box.get_first_child();
         while (child != null) {
             box.remove(child);
             child = box.get_first_child();
@@ -721,7 +721,7 @@ class SensorsIndicator : Gtk.Box {
         if (section.get_first_child() == null) return;
 
         int rows = 0;
-        for (Gtk.Widget? child = section.get_first_child(); child != null;
+        for (Sit.Widget? child = section.get_first_child(); child != null;
              child = child.get_next_sibling()) {
             rows++;
         }
@@ -809,7 +809,7 @@ class SensorsIndicator : Gtk.Box {
     /**
      * The heat bar, drawn rather than themed.
      *
-     * This started as a Gtk.LevelBar and that was wrong. GTK gives a
+     * This started as a Sit.LevelBar and that was wrong. GTK gives a
      * LevelBar its own offset classes (level-low / level-high / level-full)
      * and the theme styles them with BATTERY semantics, where low means
      * trouble and is painted red. The result on real hardware was every
@@ -833,8 +833,8 @@ class SensorsIndicator : Gtk.Box {
         else                        { r = 0.84; g = 0.24; b = 0.24; }
     }
 
-    private Gtk.DrawingArea make_heat_bar(double heat) {
-        var area = new Gtk.DrawingArea();
+    private Sit.DrawingArea make_heat_bar(double heat) {
+        var area = new Sit.DrawingArea();
         area.content_width = 72;
         area.content_height = 6;
         area.valign = Align.CENTER;

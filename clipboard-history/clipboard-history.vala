@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -91,7 +91,7 @@ public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return new Label("Stores up to %d clipboard entries.".printf(MAX_ENTRIES));
     }
 
@@ -159,8 +159,8 @@ public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
             btn.add_css_class("flat");
 
             if (entry.image != null) {
-                var pic = new Gtk.Picture.for_paintable(entry.image);
-                pic.content_fit = Gtk.ContentFit.CONTAIN;
+                var pic = new Sit.Picture.for_paintable(entry.image);
+                pic.content_fit = Sit.ContentFit.CONTAIN;
                 pic.set_size_request(-1, 56);
                 pic.halign = Align.START;
                 btn.set_child(pic);

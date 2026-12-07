@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 using Peas;
@@ -77,7 +77,7 @@ namespace Singularity.Plugins.TrayIcons {
             context = null;
         }
 
-        public Gtk.Widget? get_settings_widget() {
+        public Sit.Widget? get_settings_widget() {
             return new Label("Shows system tray (StatusNotifierItem) icons.");
         }
 

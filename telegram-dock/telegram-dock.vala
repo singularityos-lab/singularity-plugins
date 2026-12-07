@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -272,14 +272,14 @@ namespace MessagingDock {
 
         public Gdk.Paintable? get_icon_override(string app_id) { return null; }
 
-        public Gtk.Widget? create_suffix_widget(string app_id) {
+        public Sit.Widget? create_suffix_widget(string app_id) {
             string? nid = lookup_key(app_id);
             if (nid == null) return null;
             expire_old(nid);
             var chats = _by_app[nid];
             if (chats.size == 0) return null;
 
-            var box = new Gtk.Box(Orientation.HORIZONTAL, 4);
+            var box = new Sit.Box(Orientation.HORIZONTAL, 4);
             box.valign = Align.CENTER;
 
             // Newest-first
@@ -287,17 +287,17 @@ namespace MessagingDock {
             for (int i = chats.size - 1; i >= 0; i--) sorted.add(chats[i]);
 
             foreach (var c in sorted) {
-                var btn = new Gtk.Button();
+                var btn = new Sit.Button();
                 btn.has_frame = false;
                 btn.add_css_class("dock-suffix-bubble");
                 btn.add_css_class("telegram-avatar-bubble");
 
-                var overlay = new Gtk.Overlay();
+                var overlay = new Sit.Overlay();
                 overlay.set_child(build_avatar(c.avatar_path, 28));
 
                 if (c.unread > 1) {
                     string badge_text = c.unread > 99 ? "99+" : "%d".printf(c.unread);
-                    var badge = new Gtk.Label(badge_text);
+                    var badge = new Sit.Label(badge_text);
                     badge.add_css_class("dock-suffix-badge");
                     badge.add_css_class("telegram-unread-badge");
                     badge.halign = Align.END;
@@ -357,7 +357,7 @@ namespace MessagingDock {
             }
         }
 
-        private static Gtk.Widget build_avatar(string? path, int size) {
+        private static Sit.Widget build_avatar(string? path, int size) {
             if (path != null && path.length > 0) {
                 string p = path.has_prefix("file://")
                     ? GLib.Uri.unescape_string(path.substring(7))
@@ -365,7 +365,7 @@ namespace MessagingDock {
                 if (GLib.FileUtils.test(p, GLib.FileTest.EXISTS)) {
                     try {
                         var pixbuf = new Gdk.Pixbuf.from_file_at_scale(p, size, size, true);
-                        var img = new Gtk.Image.from_paintable(Gdk.Texture.for_pixbuf(pixbuf));
+                        var img = new Sit.Image.from_paintable(Gdk.Texture.for_pixbuf(pixbuf));
                         img.pixel_size = size;
                         img.add_css_class("telegram-avatar");
                         img.overflow = Overflow.HIDDEN;
@@ -373,7 +373,7 @@ namespace MessagingDock {
                     } catch {}
                 }
             }
-            var fb = new Gtk.Image.from_icon_name("avatar-default-symbolic");
+            var fb = new Sit.Image.from_icon_name("avatar-default-symbolic");
             fb.pixel_size = size;
             fb.add_css_class("telegram-avatar");
             fb.add_css_class("telegram-avatar-fallback");
@@ -385,7 +385,7 @@ namespace MessagingDock {
 public class MessagingDockPlugin : Object, Singularity.Plugin {
     private Singularity.PluginContext context;
     private MessagingDock.Extension? extension;
-    private Gtk.CssProvider? css_provider = null;
+    private Sit.CssProvider? css_provider = null;
 
     private const string CSS = """
 .dock-suffix-bubble.telegram-avatar-bubble {
@@ -416,13 +416,13 @@ public class MessagingDockPlugin : Object, Singularity.Plugin {
 
     public void activate(Singularity.PluginContext ctx) {
         this.context = ctx;
-        css_provider = new Gtk.CssProvider();
+        css_provider = new Sit.CssProvider();
         css_provider.load_from_data(CSS.data);
         var display = Gdk.Display.get_default();
         if (display != null)
-            Gtk.StyleContext.add_provider_for_display(
+            Sit.StyleContext.add_provider_for_display(
                 display, css_provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+                Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
 
         extension = new MessagingDock.Extension(ctx);
         context.add_dock_item_extension(extension);
@@ -437,12 +437,12 @@ public class MessagingDockPlugin : Object, Singularity.Plugin {
         if (css_provider != null) {
             var display = Gdk.Display.get_default();
             if (display != null)
-                Gtk.StyleContext.remove_provider_for_display(display, css_provider);
+                Sit.StyleContext.remove_provider_for_display(display, css_provider);
             css_provider = null;
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return null;
     }
 }

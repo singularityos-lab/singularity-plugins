@@ -1,6 +1,6 @@
 shared_module('pomodoro',
   'pomodoro.vala',
-  dependencies: [dependency('gtk4'), libsingularity_dep, dependency('libpeas-2')],
+  dependencies: [dependency('sit-1'), libsingularity_dep, dependency('libpeas-2')],
   install: true,
   install_dir: get_option('libdir') / 'singularity/plugins/pomodoro'
 )

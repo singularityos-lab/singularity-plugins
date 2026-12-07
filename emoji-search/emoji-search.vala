@@ -88,5 +88,5 @@ public class EmojiSearchPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() { return null; }
+    public Sit.Widget? get_settings_widget() { return null; }
 }

@@ -1,7 +1,7 @@
 shared_module('clipboard-history',
   ['clipboard-history.vala'],
   dependencies: [
-    dependency('gtk4'),
+    dependency('sit-1'),
     libsingularity_dep,
     dependency('libpeas-2'),
     dependency('pango'),

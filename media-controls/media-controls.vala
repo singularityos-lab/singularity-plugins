@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 using GLib;
@@ -86,7 +86,7 @@ public class MediaControlsPlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var box = new Box(Orientation.VERTICAL, 12);
         box.margin_top = 12;
         box.margin_bottom = 12;

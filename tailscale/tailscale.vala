@@ -1,5 +1,5 @@
 using GLib;
-using Gtk;
+using Sit;
 using Singularity;
 using Peas;
 
@@ -180,7 +180,7 @@ public class TailscalePlugin : Object, Singularity.Plugin {
         }
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         var box = new Box(Orientation.VERTICAL, 8);
         var lbl = new Label("Adds your Tailscale connection to the Network settings, with connect and disconnect controls. Requires the tailscale CLI and a running tailscaled daemon.");
         lbl.wrap = true;

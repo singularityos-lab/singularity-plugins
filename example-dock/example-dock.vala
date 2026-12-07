@@ -1,8 +1,8 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 using Peas;
-using GtkLayerShell;
+using Sit.LayerShell;
 
 [ModuleInit]
 public void peas_register_types(TypeModule module) {
@@ -29,22 +29,22 @@ namespace ExampleDock {
         // positive priority wins the role).
         public int priority { get { return 100; } }
 
-        private Gee.HashMap<Gdk.Monitor, Gtk.Window> _windows =
-            new Gee.HashMap<Gdk.Monitor, Gtk.Window>();
+        private Gee.HashMap<Gdk.Monitor, Sit.Window> _windows =
+            new Gee.HashMap<Gdk.Monitor, Sit.Window>();
 
         public void surface_activate(Gdk.Monitor monitor) {
             if (_windows.has_key(monitor)) return;
-            var win = new Gtk.Window();
+            var win = new Sit.Window();
             win.add_css_class("example-dock");
 
-            GtkLayerShell.init_for_window(win);
-            GtkLayerShell.set_monitor(win, monitor);
-            GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY);
-            GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, true);
-            GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, 12);
-            GtkLayerShell.set_exclusive_zone(win, 0);
+            Sit.LayerShell.init_for_window(win);
+            Sit.LayerShell.set_monitor(win, monitor);
+            Sit.LayerShell.set_layer(win, Sit.LayerShell.Layer.OVERLAY);
+            Sit.LayerShell.set_anchor(win, Sit.LayerShell.Edge.BOTTOM, true);
+            Sit.LayerShell.set_margin(win, Sit.LayerShell.Edge.BOTTOM, 12);
+            Sit.LayerShell.set_exclusive_zone(win, 0);
 
-            var pill = new Gtk.Box(Orientation.HORIZONTAL, 8);
+            var pill = new Sit.Box(Orientation.HORIZONTAL, 8);
             pill.add_css_class("example-dock-pill");
             pill.halign = Align.CENTER;
             pill.margin_start = 14; pill.margin_end = 14;
@@ -59,10 +59,10 @@ namespace ExampleDock {
             foreach (var id in ids) {
                 var info = new GLib.DesktopAppInfo(id);
                 if (info == null) continue;
-                var btn = new Gtk.Button();
+                var btn = new Sit.Button();
                 btn.add_css_class("example-dock-item");
                 btn.has_frame = false;
-                var img = new Gtk.Image();
+                var img = new Sit.Image();
                 img.pixel_size = 44;
                 img.gicon = info.get_icon();
                 btn.set_child(img);
@@ -91,7 +91,7 @@ namespace ExampleDock {
 public class ExampleDockPlugin : Object, Singularity.Plugin {
     private Singularity.PluginContext context;
     private ExampleDock.Provider? provider;
-    private Gtk.CssProvider? css;
+    private Sit.CssProvider? css;
 
     public void activate(Singularity.PluginContext ctx) {
         this.context = ctx;
@@ -118,13 +118,13 @@ public class ExampleDockPlugin : Object, Singularity.Plugin {
         if (css != null) {
             var display = Gdk.Display.get_default();
             if (display != null)
-                Gtk.StyleContext.remove_provider_for_display(display, css);
+                Sit.StyleContext.remove_provider_for_display(display, css);
             css = null;
         }
     }
 
     private void load_css() {
-        css = new Gtk.CssProvider();
+        css = new Sit.CssProvider();
         css.load_from_data((uint8[]) """
         .example-dock-pill {
             background: alpha(@window_bg_color, 0.75);
@@ -137,9 +137,9 @@ public class ExampleDockPlugin : Object, Singularity.Plugin {
         """.data);
         var display = Gdk.Display.get_default();
         if (display != null)
-            Gtk.StyleContext.add_provider_for_display(
-                display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+            Sit.StyleContext.add_provider_for_display(
+                display, css, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
-    public Gtk.Widget? get_settings_widget() { return null; }
+    public Sit.Widget? get_settings_widget() { return null; }
 }

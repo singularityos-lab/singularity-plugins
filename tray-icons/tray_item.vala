@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 
 namespace Singularity.Plugins.TrayIcons {
@@ -110,7 +110,7 @@ namespace Singularity.Plugins.TrayIcons {
             if (theme_path != null && theme_path.length > 0 && theme_path != _icon_search_path) {
                 var disp = Gdk.Display.get_default();
                 if (disp != null) {
-                    Gtk.IconTheme.get_for_display(disp).add_search_path(theme_path);
+                    Sit.IconTheme.get_for_display(disp).add_search_path(theme_path);
                     _icon_search_path = theme_path;
                 }
             }
@@ -282,7 +282,7 @@ namespace Singularity.Plugins.TrayIcons {
             var native = widget.get_native();
             if (native == null) return;
             double nx, ny, sx, sy;
-            widget.translate_coordinates(native as Gtk.Widget, 0, 0, out nx, out ny);
+            widget.translate_coordinates(native as Sit.Widget, 0, 0, out nx, out ny);
             native.get_surface_transform(out sx, out sy);
             x = (int)(nx + sx);
             y = (int)(ny + sy);
