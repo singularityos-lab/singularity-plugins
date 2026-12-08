@@ -80,7 +80,7 @@ public class QuickNotesPlugin : Object, Singularity.Plugin {
     }
 
     public Sit.Widget? get_settings_widget() {
-        var lbl = new Label(_("Quick Notes are saved automatically and appear as a pinned note in Notes."));
+        var lbl = new Label(_("Saved automatically as a pinned note in Notes."));
         lbl.margin_top = 12;
         lbl.margin_bottom = 12;
         lbl.margin_start = 12;
