@@ -25,17 +25,16 @@ namespace Singularity.ExeIcon {
             }
         }
 
-        public async Gdk.Paintable? load_icon(GLib.File file, int size) {
+        public async Sit.Paintable? load_icon(GLib.File file, int size) {
             string? path = file.get_path();
             if (path == null) return null;
 
-            int px = size > 0 ? size : 48;
-            Gdk.Pixbuf? full = null;
+            Sit.Texture? full = null;
 
             string? cache = cache_path_for(path);
             if (cache != null && FileUtils.test(cache, FileTest.EXISTS)) {
                 try {
-                    full = new Gdk.Pixbuf.from_file(cache);
+                    full = Sit.Texture.from_filename(cache);
                 } catch (Error e) {
                     full = null;
                 }
@@ -43,7 +42,7 @@ namespace Singularity.ExeIcon {
 
             if (full == null) {
                 try {
-                    full = extract_pixbuf(path);
+                    full = extract_texture(path);
                 } catch (Error e) {
                     return null;
                 }
@@ -53,17 +52,12 @@ namespace Singularity.ExeIcon {
                         var dir = GLib.Path.get_dirname(cache);
                         var df = GLib.File.new_for_path(dir);
                         if (!df.query_exists()) df.make_directory_with_parents();
-                        full.save(cache, "png");
+                        full.save_to_png(cache);
                     } catch (Error e) { }
                 }
             }
 
-            Gdk.Pixbuf scaled = full;
-            if (full.get_width() != px || full.get_height() != px) {
-                var s = full.scale_simple(px, px, Gdk.InterpType.BILINEAR);
-                if (s != null) scaled = s;
-            }
-            return Gdk.Texture.for_pixbuf(scaled);
+            return full;
         }
 
         private string? cache_path_for(string path) {
@@ -132,7 +126,7 @@ namespace Singularity.ExeIcon {
             return true;
         }
 
-        private Gdk.Pixbuf? extract_pixbuf(string path) throws Error {
+        private Sit.Texture? extract_texture(string path) throws Error {
             var mf = new GLib.MappedFile(path, false);
             if (mf.get_length() > int.MAX) return null;
             var mbytes = mf.get_bytes();
@@ -258,9 +252,7 @@ namespace Singularity.ExeIcon {
                 ico = padded;
             }
 
-            var bytes = new GLib.Bytes(ico.data);
-            var stream = new MemoryInputStream.from_bytes(bytes);
-            return new Gdk.Pixbuf.from_stream(stream);
+            return Sit.Texture.from_bytes(new GLib.Bytes(ico.data));
         }
     }
 

@@ -20,7 +20,7 @@ namespace MprisDock {
             public string identity;    // lower-case
             public string status;
             public string art_url;
-            public Gdk.Texture? cover;
+            public Sit.Texture? cover;
         }
 
         private HashMap<string, Entry> _by_app = new HashMap<string, Entry>();
@@ -64,7 +64,7 @@ namespace MprisDock {
             return entry_for(app_id) != null;
         }
 
-        public Gdk.Paintable? get_icon_override(string app_id) {
+        public Sit.Paintable? get_icon_override(string app_id) {
             var e = entry_for(app_id);
             return e != null ? e.cover : null;
         }
@@ -211,24 +211,18 @@ namespace MprisDock {
             }
         }
 
-        private static async Gdk.Texture? load_cover(string art_url, int size) {
+        private static async Sit.Texture? load_cover(string art_url, int size) {
             try {
                 if (art_url.has_prefix("file://")) {
                     string path = GLib.Uri.unescape_string(art_url.substring(7));
                     if (!GLib.FileUtils.test(path, GLib.FileTest.EXISTS)) return null;
-                    var pb = new Gdk.Pixbuf.from_file_at_scale(path, size, size, true);
-                    return Gdk.Texture.for_pixbuf(pb);
+                    return Sit.Texture.from_filename(path);
                 } else if (art_url.has_prefix("http://") || art_url.has_prefix("https://")) {
                     var session = new Soup.Session();
                     session.timeout = 2;
                     var msg = new Soup.Message("GET", art_url);
-                    var stream = yield session.send_async(msg,
-                        Priority.DEFAULT, null);
-                    if (msg.status_code == 200) {
-                        var pb = yield new Gdk.Pixbuf.from_stream_at_scale_async(
-                            stream, size, size, true, null);
-                        return Gdk.Texture.for_pixbuf(pb);
-                    }
+                    var bytes = yield Singularity.HttpBody.read(session, msg, 16 * 1024 * 1024);
+                    if (bytes != null) return Sit.Texture.from_bytes(bytes);
                 }
             } catch {}
             return null;

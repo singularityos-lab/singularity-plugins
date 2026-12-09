@@ -108,7 +108,7 @@ namespace Singularity.Plugins.TrayIcons {
 
             string? theme_path = get_string_prop("IconThemePath");
             if (theme_path != null && theme_path.length > 0 && theme_path != _icon_search_path) {
-                var disp = Gdk.Display.get_default();
+                var disp = Sit.Display.get_default();
                 if (disp != null) {
                     Sit.IconTheme.get_for_display(disp).add_search_path(theme_path);
                     _icon_search_path = theme_path;
@@ -181,8 +181,8 @@ namespace Singularity.Plugins.TrayIcons {
             }
 
             var bytes = new GLib.Bytes(bgra);
-            var texture = new Gdk.MemoryTexture(w, h,
-                Gdk.MemoryFormat.B8G8R8A8, bytes, w * 4);
+            var texture = new Sit.MemoryTexture(w, h,
+                Sit.MemoryFormat.B8G8R8A8, bytes, w * 4);
             icon_widget.icon_name = null;
             icon_widget.paintable = texture;
             return true;

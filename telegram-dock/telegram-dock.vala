@@ -270,7 +270,7 @@ namespace MessagingDock {
             return null;
         }
 
-        public Gdk.Paintable? get_icon_override(string app_id) { return null; }
+        public Sit.Paintable? get_icon_override(string app_id) { return null; }
 
         public Sit.Widget? create_suffix_widget(string app_id) {
             string? nid = lookup_key(app_id);
@@ -364,8 +364,7 @@ namespace MessagingDock {
                     : path;
                 if (GLib.FileUtils.test(p, GLib.FileTest.EXISTS)) {
                     try {
-                        var pixbuf = new Gdk.Pixbuf.from_file_at_scale(p, size, size, true);
-                        var img = new Sit.Image.from_paintable(Gdk.Texture.for_pixbuf(pixbuf));
+                        var img = new Sit.Image.from_paintable(Sit.Texture.from_filename(p));
                         img.pixel_size = size;
                         img.add_css_class("telegram-avatar");
                         img.overflow = Overflow.HIDDEN;
@@ -418,7 +417,7 @@ public class MessagingDockPlugin : Object, Singularity.Plugin {
         this.context = ctx;
         css_provider = new Sit.CssProvider();
         css_provider.load_from_data(CSS.data);
-        var display = Gdk.Display.get_default();
+        var display = Sit.Display.get_default();
         if (display != null)
             Sit.StyleContext.add_provider_for_display(
                 display, css_provider,
@@ -435,7 +434,7 @@ public class MessagingDockPlugin : Object, Singularity.Plugin {
             extension = null;
         }
         if (css_provider != null) {
-            var display = Gdk.Display.get_default();
+            var display = Sit.Display.get_default();
             if (display != null)
                 Sit.StyleContext.remove_provider_for_display(display, css_provider);
             css_provider = null;

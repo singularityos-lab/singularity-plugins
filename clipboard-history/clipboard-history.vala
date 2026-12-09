@@ -2,7 +2,6 @@ using Sit;
 using Singularity;
 using Peas;
 using GLib;
-using Gdk;
 
 [ModuleInit]
 public void peas_register_types(TypeModule module) {
@@ -12,9 +11,9 @@ public void peas_register_types(TypeModule module) {
 
 private class ClipEntry : Object {
     public string? text;
-    public Gdk.Texture? image;
+    public Sit.Texture? image;
     public ClipEntry.with_text(string t) { text = t; }
-    public ClipEntry.with_image(Gdk.Texture i) { image = i; }
+    public ClipEntry.with_image(Sit.Texture i) { image = i; }
 }
 
 public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
@@ -24,7 +23,7 @@ public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
     private MenuButton panel_btn;
     private Popover popover;
     private ListBox list_box;
-    private Gdk.Clipboard clipboard;
+    private Sit.Clipboard clipboard;
     private ulong changed_handler = 0;
     private List<ClipEntry> history = new List<ClipEntry>();
 
@@ -76,7 +75,7 @@ public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
 
         context.add_panel_widget(panel_btn, Align.END);
 
-        clipboard = Gdk.Display.get_default().get_clipboard();
+        clipboard = Sit.Display.get_default().get_clipboard();
         changed_handler = clipboard.changed.connect(on_clipboard_changed);
     }
 
@@ -101,7 +100,7 @@ public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
         // Prefer an image when the clipboard offers one, otherwise fall back to
         // text. read_text_async returns null for image-only offers, which is
         // why images never showed up before.
-        if (formats != null && formats.contain_gtype(typeof(Gdk.Texture))) {
+        if (formats != null && formats.contain_gtype(typeof(Sit.Texture))) {
             clipboard.read_texture_async.begin(null, (obj, res) => {
                 try {
                     var tex = clipboard.read_texture_async.end(res);
@@ -166,9 +165,9 @@ public class ClipboardHistoryPlugin : Object, Singularity.Plugin {
                 btn.set_child(pic);
                 var tex = entry.image;
                 btn.clicked.connect(() => {
-                    var v = GLib.Value(typeof(Gdk.Texture));
+                    var v = GLib.Value(typeof(Sit.Texture));
                     v.set_object(tex);
-                    clipboard.set_content(new Gdk.ContentProvider.for_value(v));
+                    clipboard.set_content(new Sit.ContentProvider.for_value(v));
                     popover.popdown();
                 });
             } else {

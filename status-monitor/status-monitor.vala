@@ -197,7 +197,7 @@ class StatusWidget : Box {
     private void draw_chart(DrawingArea area, Context cr, int w, int h) {
         double[] data = area == cpu_chart ? cpu_history
             : area == gpu_chart ? gpu_history : ram_history;
-        Gdk.RGBA color = {};
+        Sit.RGBA color = {};
         if (area == cpu_chart) color.parse("#3584e4");
         else if (area == gpu_chart) color.parse("#f39c12");
         else color.parse("#9b59b6");
@@ -215,7 +215,7 @@ class StatusWidget : Box {
         cr.close_path();
 
         color.alpha = 0.2f;
-        Gdk.cairo_set_source_rgba(cr, color);
+        Sit.cairo_set_source_rgba(cr, color);
         cr.fill();
 
         cr.move_to(0, h);
@@ -229,7 +229,7 @@ class StatusWidget : Box {
         }
 
         color.alpha = 1.0f;
-        Gdk.cairo_set_source_rgba(cr, color);
+        Sit.cairo_set_source_rgba(cr, color);
         cr.set_line_width(2);
         cr.stroke();
     }

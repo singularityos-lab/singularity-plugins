@@ -162,7 +162,7 @@ namespace DownloadsDock {
             return false;
         }
 
-        public Gdk.Paintable? get_icon_override(string app_id) { return null; }
+        public Sit.Paintable? get_icon_override(string app_id) { return null; }
 
         public Sit.Widget? create_suffix_widget(string app_id) {
             string kind = kind_for_app(app_id);

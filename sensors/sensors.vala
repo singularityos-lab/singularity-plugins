@@ -206,11 +206,10 @@ class SensorsIndicator : Sit.Box {
         contrast_provider = new Sit.CssProvider();
         Sit.StyleContext.add_provider_for_display(get_display(),
             contrast_provider, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
-        var gtk_settings = Sit.Settings.get_default();
-        if (gtk_settings != null) {
-            settings_handlers += gtk_settings.notify["gtk-theme-name"].connect(schedule_contrast_refresh);
-            settings_handlers += gtk_settings.notify["gtk-application-prefer-dark-theme"].connect(schedule_contrast_refresh);
-            settings_handlers += gtk_settings.notify["gtk-interface-color-scheme"].connect(schedule_contrast_refresh);
+        var sit_settings = Sit.Settings.get_default();
+        if (sit_settings != null) {
+            settings_handlers += sit_settings.notify["sit-theme-name"].connect(schedule_contrast_refresh);
+            settings_handlers += sit_settings.notify["sit-application-prefer-dark-theme"].connect(schedule_contrast_refresh);
         }
         map.connect(watch_panel_background);
         unmap.connect(unwatch_panel_background);
@@ -305,10 +304,10 @@ class SensorsIndicator : Sit.Box {
     }
 
     public override void dispose() {
-        var gtk_settings = Sit.Settings.get_default();
-        if (gtk_settings != null) {
+        var sit_settings = Sit.Settings.get_default();
+        if (sit_settings != null) {
             foreach (ulong id in settings_handlers) {
-                SignalHandler.disconnect(gtk_settings, id);
+                SignalHandler.disconnect(sit_settings, id);
             }
         }
         settings_handlers = {};
@@ -339,7 +338,7 @@ class SensorsIndicator : Sit.Box {
     }
 
     /** Find the monitor that owns the panel surface. */
-    private Gdk.Monitor? panel_monitor() {
+    private Sit.Monitor? panel_monitor() {
         var window = get_root() as Sit.Window;
         if (window != null) {
             var surface = window.get_surface();
@@ -353,9 +352,9 @@ class SensorsIndicator : Sit.Box {
         // The widget can briefly have no root during construction.  The
         // first display monitor is the same fallback used elsewhere in
         // the shell for pre-map sizing.
-        var display = Gdk.Display.get_default();
+        var display = Sit.Display.get_default();
         if (display != null && display.get_monitors().get_n_items() > 0) {
-            return display.get_monitors().get_item(0) as Gdk.Monitor;
+            return display.get_monitors().get_item(0) as Sit.Monitor;
         }
         return null;
     }
@@ -402,18 +401,18 @@ class SensorsIndicator : Sit.Box {
 
     private SensorsContrast.Color theme_background() {
         var style = summary_label.get_style_context();
-        Gdk.RGBA rgba;
+        Sit.RGBA rgba;
         if (style.lookup_color("window_bg_color", out rgba)
             || style.lookup_color("theme_bg_color", out rgba)) {
             return SensorsContrast.Color(rgba.red, rgba.green, rgba.blue, 1.0);
         }
-        var gtk_settings = Sit.Settings.get_default();
-        bool dark = gtk_settings != null && gtk_settings.gtk_application_prefer_dark_theme;
+        var sit_settings = Sit.Settings.get_default();
+        bool dark = sit_settings != null && sit_settings.sit_application_prefer_dark_theme;
         return dark ? SensorsContrast.Color(0.14, 0.14, 0.14) : SensorsContrast.Color(0.96, 0.96, 0.96);
     }
 
     private SensorsContrast.Color? lookup_theme_color(string name) {
-        Gdk.RGBA rgba;
+        Sit.RGBA rgba;
         if (!summary_label.get_style_context().lookup_color(name, out rgba)) {
             return null;
         }

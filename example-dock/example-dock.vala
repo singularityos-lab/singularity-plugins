@@ -29,10 +29,10 @@ namespace ExampleDock {
         // positive priority wins the role).
         public int priority { get { return 100; } }
 
-        private Gee.HashMap<Gdk.Monitor, Sit.Window> _windows =
-            new Gee.HashMap<Gdk.Monitor, Sit.Window>();
+        private Gee.HashMap<Sit.Monitor, Sit.Window> _windows =
+            new Gee.HashMap<Sit.Monitor, Sit.Window>();
 
-        public void surface_activate(Gdk.Monitor monitor) {
+        public void surface_activate(Sit.Monitor monitor) {
             if (_windows.has_key(monitor)) return;
             var win = new Sit.Window();
             win.add_css_class("example-dock");
@@ -79,7 +79,7 @@ namespace ExampleDock {
             _windows[monitor] = win;
         }
 
-        public void surface_deactivate(Gdk.Monitor monitor) {
+        public void surface_deactivate(Sit.Monitor monitor) {
             if (_windows.has_key(monitor)) {
                 _windows[monitor].destroy();
                 _windows.unset(monitor);
@@ -105,10 +105,10 @@ public class ExampleDockPlugin : Object, Singularity.Plugin {
 
     public void deactivate() {
         if (provider != null) {
-            var display = Gdk.Display.get_default();
+            var display = Sit.Display.get_default();
             if (display != null) {
                 for (uint i = 0; i < display.get_monitors().get_n_items(); i++) {
-                    var mon = display.get_monitors().get_item(i) as Gdk.Monitor;
+                    var mon = display.get_monitors().get_item(i) as Sit.Monitor;
                     if (mon != null) provider.surface_deactivate(mon);
                 }
             }
@@ -116,7 +116,7 @@ public class ExampleDockPlugin : Object, Singularity.Plugin {
             provider = null;
         }
         if (css != null) {
-            var display = Gdk.Display.get_default();
+            var display = Sit.Display.get_default();
             if (display != null)
                 Sit.StyleContext.remove_provider_for_display(display, css);
             css = null;
@@ -135,7 +135,7 @@ public class ExampleDockPlugin : Object, Singularity.Plugin {
         .example-dock-item { border-radius: 14px; padding: 6px; }
         .example-dock-item:hover { background: alpha(@window_fg_color, 0.12); }
         """.data);
-        var display = Gdk.Display.get_default();
+        var display = Sit.Display.get_default();
         if (display != null)
             Sit.StyleContext.add_provider_for_display(
                 display, css, Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);

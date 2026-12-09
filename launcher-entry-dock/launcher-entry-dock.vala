@@ -80,7 +80,7 @@ namespace LauncherEntryDock {
         }
 
         private static string cache_path() {
-            return Path.build_filename(Environment.get_user_cache_dir(), "singularity", "launcher-entries.ini");
+            return GLib.Path.build_filename(Environment.get_user_cache_dir(), "singularity", "launcher-entries.ini");
         }
 
         private void load_cache() {
@@ -128,7 +128,7 @@ namespace LauncherEntryDock {
                     FileUtils.remove(path);
                     return;
                 }
-                DirUtils.create_with_parents(Path.get_dirname(path), 0700);
+                DirUtils.create_with_parents(GLib.Path.get_dirname(path), 0700);
                 FileUtils.set_contents(path, _store.to_data());
             } catch (Error e) {
                 warning("launcher-entry-dock: cannot save %s: %s", path, e.message);
@@ -194,7 +194,7 @@ namespace LauncherEntryDock {
             return lookup_key(app_id) != null;
         }
 
-        public Gdk.Paintable? get_icon_override(string app_id) { return null; }
+        public Sit.Paintable? get_icon_override(string app_id) { return null; }
 
         /**
          * Small count badge anchored on the icon itself (bottom-centre via
@@ -315,7 +315,7 @@ public class LauncherEntryDockPlugin : Object, Singularity.Plugin {
         // libsingularity's theme but below user overrides.
         css_provider = new Sit.CssProvider();
         css_provider.load_from_data(CSS.data);
-        var display = Gdk.Display.get_default();
+        var display = Sit.Display.get_default();
         if (display != null)
             Sit.StyleContext.add_provider_for_display(
                 display, css_provider,
@@ -332,7 +332,7 @@ public class LauncherEntryDockPlugin : Object, Singularity.Plugin {
             extension = null;
         }
         if (css_provider != null) {
-            var display = Gdk.Display.get_default();
+            var display = Sit.Display.get_default();
             if (display != null)
                 Sit.StyleContext.remove_provider_for_display(display, css_provider);
             css_provider = null;

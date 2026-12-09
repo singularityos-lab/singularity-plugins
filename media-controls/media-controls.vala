@@ -306,17 +306,14 @@ public class MediaControlsPlugin : Object, Singularity.Plugin {
         try {
             if (url.has_prefix("file://")) {
                 var path = url.substring(7);
-                var pb = new Gdk.Pixbuf.from_file_at_size(path, 128, 128);
-                cover_img.set_from_pixbuf(pb);
+                cover_img.set_from_paintable(Sit.Texture.from_filename(path));
             } else if (url.has_prefix("http://") || url.has_prefix("https://")) {
                 var session = new Soup.Session();
                 session.timeout = 5;
                 var msg = new Soup.Message("GET", url);
                 var bytes = yield Singularity.HttpBody.read(session, msg, 16 * 1024 * 1024);
                 if (bytes != null) {
-                    var pb = new Gdk.Pixbuf.from_stream_at_scale(
-                        new GLib.MemoryInputStream.from_bytes(bytes), 128, 128, true, null);
-                    cover_img.set_from_pixbuf(pb);
+                    cover_img.set_from_paintable(Sit.Texture.from_bytes(bytes));
                 }
             } else {
                 cover_img.icon_name = "audio-x-generic-symbolic";

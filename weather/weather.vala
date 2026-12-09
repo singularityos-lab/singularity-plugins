@@ -22,7 +22,7 @@ public class WeatherPlugin : Object, Singularity.Plugin {
     private string summary = "";
 
     private static string snapshot_path() {
-        return Path.build_filename(Environment.get_user_cache_dir(), "singularity-weather", "snapshot.json");
+        return GLib.Path.build_filename(Environment.get_user_cache_dir(), "singularity-weather", "snapshot.json");
     }
 
     public void activate(PluginContext ctx) {
@@ -47,7 +47,7 @@ public class WeatherPlugin : Object, Singularity.Plugin {
         context.add_clock_suffix_widget(panel_btn);
 
         try {
-            DirUtils.create_with_parents(Path.get_dirname(snapshot_path()), 0700);
+            DirUtils.create_with_parents(GLib.Path.get_dirname(snapshot_path()), 0700);
             monitor = File.new_for_path(snapshot_path()).monitor_file(FileMonitorFlags.NONE, null);
             monitor.changed.connect((f, other, event) => {
                 if (event == FileMonitorEvent.CHANGES_DONE_HINT || event == FileMonitorEvent.CREATED || event == FileMonitorEvent.DELETED) {

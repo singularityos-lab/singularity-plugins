@@ -61,7 +61,7 @@ namespace EmojiSearch {
                 var r = new SearchResult(this, emoji, kws, null, null, null);
                 r.score = score;
                 r.activated.connect(() => {
-                    var disp = Gdk.Display.get_default();
+                    var disp = Sit.Display.get_default();
                     if (disp != null) disp.get_clipboard().set_text(emoji);
                 });
                 results.append(r);
