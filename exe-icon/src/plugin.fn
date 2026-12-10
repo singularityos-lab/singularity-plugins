@@ -1,0 +1,526 @@
+package singularity.plugin.exe_icon
+
+import sinty.plugins as plugins
+import sit.display as display
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import std.bytes
+import std.format
+import std.fs
+import std.text
+import xdg
+
+export c var eiContextAddr usize as singularity_plugin_ei_ctx = 0
+export c var eiProvAddr usize as singularity_plugin_ei_prov = 0
+
+fn maxIconBytes() u32 {
+    4194304
+}
+
+fn byteAt(data bytes.Bytes, off u64) Result<u8, String> {
+    const b = data.At(off) else {
+        return .Err("out of bounds")
+    }
+    const narrow = u8.From(b) else {
+        return .Err("byte range")
+    }
+    .Ok(narrow)
+}
+
+fn readU16(data bytes.Bytes, off u64) Result<u16, String> {
+    const b0 = byteAt(data, off) else err {
+        return .Err(err)
+    }
+    const b1 = byteAt(data, off + 1) else err {
+        return .Err(err)
+    }
+    .Ok(u16.From(b0) | (u16.From(b1) << 8))
+}
+
+fn readU32(data bytes.Bytes, off u64) Result<u32, String> {
+    const lo = readU16(data, off) else err {
+        return .Err(err)
+    }
+    const hi = readU16(data, off + 2) else err {
+        return .Err(err)
+    }
+    .Ok(u32.From(lo) | (u32.From(hi) << 16))
+}
+
+struct dirMatch {
+    Found bool
+    OffToData u32
+    IsSubdir bool
+}
+
+fn dirLookup(
+    data bytes.Bytes,
+    rsrcPtr u64,
+    dirRel u64,
+    matchFirst bool,
+    targetId u32
+) dirMatch {
+    const dirOff = rsrcPtr + dirRel
+    const named = readU16(data, dirOff + 12) else {
+        return dirMatch { Found = false OffToData = 0 IsSubdir = false }
+    }
+    const ids = readU16(data, dirOff + 14) else {
+        return dirMatch { Found = false OffToData = 0 IsSubdir = false }
+    }
+    const total = u64.From(named) + u64.From(ids)
+    const entriesOff = dirOff + 16
+    var i u64 = 0
+    while i < total {
+        const entry = entriesOff + i * 8
+        const name = readU32(data, entry) else {
+            return dirMatch { Found = false OffToData = 0 IsSubdir = false }
+        }
+        const otd = readU32(data, entry + 4) else {
+            return dirMatch { Found = false OffToData = 0 IsSubdir = false }
+        }
+        const isNamed = (name & 2147483648) != 0
+        if matchFirst || (!isNamed && name == targetId) {
+            return dirMatch {
+                Found = true
+                OffToData = otd & 2147483647
+                IsSubdir = (otd & 2147483648) != 0
+            }
+        }
+        i += 1
+    }
+    dirMatch { Found = false OffToData = 0 IsSubdir = false }
+}
+
+struct leafSpan {
+    Found bool
+    Offset u64
+    Size u32
+}
+
+fn resolveLeaf(
+    data bytes.Bytes,
+    length u64,
+    rsrcPtr u64,
+    rsrcVa u32,
+    leafRel u64
+) leafSpan {
+    const de = rsrcPtr + leafRel
+    const rva = readU32(data, de) else {
+        return leafSpan { Found = false Offset = 0 Size = 0 }
+    }
+    const size = readU32(data, de + 4) else {
+        return leafSpan { Found = false Offset = 0 Size = 0 }
+    }
+    const base = i64.From(rsrcPtr) else {
+        return leafSpan { Found = false Offset = 0 Size = 0 }
+    }
+    const foff = i64.From(rva) - i64.From(rsrcVa) + base
+    if foff < 0 return leafSpan { Found = false Offset = 0 Size = 0 }
+    const uoff = u64.From(foff) else {
+        return leafSpan { Found = false Offset = 0 Size = 0 }
+    }
+    if uoff + u64.From(size) > length {
+        return leafSpan { Found = false Offset = 0 Size = 0 }
+    }
+    leafSpan { Found = true Offset = uoff Size = size }
+}
+
+struct rsrcSection {
+    Found bool
+    Va u32
+    Ptr u64
+}
+
+fn noSection() rsrcSection {
+    rsrcSection { Found = false Va = 0 Ptr = 0 }
+}
+
+fn isRsrcName(data bytes.Bytes, s u64) bool {
+    const c0 = byteAt(data, s) else {
+        return false
+    }
+    const c1 = byteAt(data, s + 1) else {
+        return false
+    }
+    const c2 = byteAt(data, s + 2) else {
+        return false
+    }
+    const c3 = byteAt(data, s + 3) else {
+        return false
+    }
+    const c4 = byteAt(data, s + 4) else {
+        return false
+    }
+    c0 == 46 && c1 == 114 && c2 == 115 && c3 == 114 && c4 == 99
+}
+
+fn peHeader(data bytes.Bytes, length u64) Option<u64> {
+    if length < 64 return .None
+    const m = byteAt(data, 0) else {
+        return .None
+    }
+    const z = byteAt(data, 1) else {
+        return .None
+    }
+    if m != 77 || z != 90 return .None
+    const lfanew = readU32(data, 60) else {
+        return .None
+    }
+    const peOff = u64.From(lfanew)
+    if peOff + 24 > length return .None
+    const peSig = readU32(data, peOff) else {
+        return .None
+    }
+    if peSig != 17744 return .None
+    .Some(peOff)
+}
+
+fn findRsrc(data bytes.Bytes, length u64, peOff u64) rsrcSection {
+    const numSec = readU16(data, peOff + 6) else {
+        return noSection()
+    }
+    const sizeOpt = readU16(data, peOff + 20) else {
+        return noSection()
+    }
+    const secOff = peOff + 24 + u64.From(sizeOpt)
+    var i u64 = 0
+    while i < u64.From(numSec) {
+        const s = secOff + i * 40
+        if s + 40 > length return noSection()
+        if isRsrcName(data, s) {
+            const va = readU32(data, s + 12) else {
+                return noSection()
+            }
+            const rawPtr = readU32(data, s + 20) else {
+                return noSection()
+            }
+            return rsrcSection { Found = true Va = va Ptr = u64.From(rawPtr) }
+        }
+        i += 1
+    }
+    noSection()
+}
+
+fn iconSpan(
+    data bytes.Bytes,
+    length u64,
+    rsrc rsrcSection,
+    icons dirMatch,
+    entry u64
+) leafSpan {
+    const none = leafSpan { Found = false Offset = 0 Size = 0 }
+    const nId = readU16(data, entry + 12) else {
+        return none
+    }
+    const iconRes = dirLookup(
+        data,
+        rsrc.Ptr,
+        u64.From(icons.OffToData),
+        false,
+        u32.From(nId)
+    )
+    if !iconRes.Found || !iconRes.IsSubdir return none
+    const iconLeaf = dirLookup(
+        data,
+        rsrc.Ptr,
+        u64.From(iconRes.OffToData),
+        true,
+        0
+    )
+    if !iconLeaf.Found || iconLeaf.IsSubdir return none
+    resolveLeaf(data, length, rsrc.Ptr, rsrc.Va, u64.From(iconLeaf.OffToData))
+}
+
+fn bestIcon(
+    data bytes.Bytes,
+    length u64,
+    rsrc rsrcSection,
+    group leafSpan,
+    count u16
+) leafSpan {
+    var best = leafSpan { Found = false Offset = 0 Size = 0 }
+    const icons = dirLookup(data, rsrc.Ptr, 0, false, 3)
+    if !icons.Found || !icons.IsSubdir return best
+    var k u64 = 0
+    while k < u64.From(count) {
+        const entry = group.Offset + 6 + k * 14
+        if entry + 14 > length return best
+        const span = iconSpan(data, length, rsrc, icons, entry)
+        const usable = span.Found && span.Size > 0 &&
+            span.Size <= maxIconBytes()
+        if usable && span.Size > best.Size {
+            best = span
+        }
+        k += 1
+    }
+    best
+}
+
+fn iconGroup(data bytes.Bytes, length u64, rsrc rsrcSection) leafSpan {
+    const none = leafSpan { Found = false Offset = 0 Size = 0 }
+    const sub14 = dirLookup(data, rsrc.Ptr, 0, false, 14)
+    if !sub14.Found || !sub14.IsSubdir return none
+    const grpRes = dirLookup(data, rsrc.Ptr, u64.From(sub14.OffToData), true, 0)
+    if !grpRes.Found || !grpRes.IsSubdir return none
+    const grpLeaf = dirLookup(
+        data,
+        rsrc.Ptr,
+        u64.From(grpRes.OffToData),
+        true,
+        0
+    )
+    if !grpLeaf.Found || grpLeaf.IsSubdir return none
+    resolveLeaf(data, length, rsrc.Ptr, rsrc.Va, u64.From(grpLeaf.OffToData))
+}
+
+// Extracts the first embedded RT_GROUP_ICON from a Windows PE executable
+// and returns raw .ico bytes if found.
+fn ExtractPeIco(path String) Option<own bytes.Bytes> {
+    const data = fs.ReadBytesSync(path, 67108864) else {
+        return .None
+    }
+    const length = data.Len() else {
+        return .None
+    }
+    const peOff = match peHeader(data, length) {
+        Some(found): found
+        None: { return .None }
+    }
+    const rsrc = findRsrc(data, length, peOff)
+    if !rsrc.Found || rsrc.Ptr == 0 return .None
+    const grp = iconGroup(data, length, rsrc)
+    if !grp.Found || grp.Size < 6 return .None
+    const count = readU16(data, grp.Offset + 4) else {
+        return .None
+    }
+    if count == 0 || count > 64 return .None
+    const best = bestIcon(data, length, rsrc, grp, count)
+    if best.Size == 0 return .None
+    const end = best.Offset + u64.From(best.Size)
+    const slice = data.Slice(best.Offset, end) else {
+        return .None
+    }
+    .Some(slice)
+}
+
+fn isExeContentType(kind String) bool {
+    kind == "application/x-ms-dos-executable" ||
+        kind == "application/x-msdownload" || kind == "application/x-dosexec" ||
+        kind == "application/vnd.microsoft.portable-executable"
+}
+
+fn cachePathFor(path String) String {
+    const modified = fs.Modified(path) else {
+        return ""
+    }
+    const size = fs.Size(path) else {
+        return ""
+    }
+    const key = path + "|" + format.U64(modified) + "|" + format.U64(size)
+    const digest = glib.ComputeChecksum(.Md5, bytes.FromText(key)) else {
+        return ""
+    }
+    xdg.CacheHome() + "/singularity-files/exe-icons/" + digest + ".png"
+}
+
+extern c fn eiMatches(
+    instance *void,
+    filePtr *void,
+    contentType *const u8
+) i32 as singularity_plugin_ei_matches {
+    discard instance
+    if isNull(filePtr) return 0
+    const file = gio.FileFrom(filePtr, false)
+    if file.GetPath() == "" return 0
+    const base = glib.Utf8Strdown(file.GetBasename(), -1)
+    if text.EndsWith(base, ".exe") return 1
+    var ct = ""
+    // SAFETY: contentType is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(contentType) {
+            ct = glib.TextFromPointer(contentType)
+        }
+    }
+    if isExeContentType(ct) return 1
+    0
+}
+
+fn noTexture() *void {
+    // SAFETY: a null pointer stands for no texture and is never dereferenced.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+fn textureAt(path String) *void {
+    match display.NewTextureFromFilename(path) {
+        Ok(found): gobject.Own(found.Pointer(), false)
+        Err(_): noTexture()
+    }
+}
+
+fn cachedTexture(cache String) *void {
+    if cache == "" return noTexture()
+    const exists = fs.Exists(cache) else {
+        return noTexture()
+    }
+    if !exists return noTexture()
+    textureAt(cache)
+}
+
+fn isPngData(raw bytes.Bytes) bool {
+    const length = raw.Len() else {
+        return false
+    }
+    if length < 8 return false
+    const first = raw.At(0) else {
+        return false
+    }
+    first == 137
+}
+
+fn extractedTexture(path String, cache String) *void {
+    if path == "" || cache == "" return noTexture()
+    const raw = match ExtractPeIco(path) {
+        Some(found): found
+        None: { return noTexture() }
+    }
+    if !isPngData(raw) return noTexture()
+    // An existing folder is fine; a real failure shows in the write below.
+    discard fs.CreateDirectory(xdg.CacheHome() + "/singularity-files")
+    // Same as above for the icon folder inside it.
+    discard fs.CreateDirectory(xdg.CacheHome() + "/singularity-files/exe-icons")
+    match glib.FileSetContents(
+        cache,
+        raw,
+        glib.FileSetContentsFlagsConsistent(),
+        420
+    ) {
+        Ok: textureAt(cache)
+        Err(_): noTexture()
+    }
+}
+
+fn iconTexture(filePtr *void) *void {
+    if isNull(filePtr) return noTexture()
+    const path = gio.FileFrom(filePtr, false).GetPath()
+    const cache = cachePathFor(path)
+    const cached = cachedTexture(cache)
+    if !isNull(cached) return cached
+    extractedTexture(path, cache)
+}
+
+extern c fn eiLoadIcon(
+    instance *void,
+    filePtr *void,
+    size i32,
+    callback *void,
+    userData *void
+) void as singularity_plugin_ei_load {
+    discard size
+    const texPtr = iconTexture(filePtr)
+    // SAFETY: completes the task with an owned texture or null.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            null<*void>(),
+            callback,
+            userData,
+            texPtr
+        )
+    }
+}
+
+extern c fn eiLoadFinish(
+    instance *void,
+    res *void
+) *void as singularity_plugin_ei_finish {
+    discard instance
+    // SAFETY: propagates pointer result ignoring error slot.
+    unsafe {
+        return plugins.TaskPropagatePointer(res, null<**void>())
+    }
+}
+
+extern c fn eiProvIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ei_prov_iface_init {
+    discard data
+    const m extern c fn(*void, *void, *const u8) i32 = eiMatches
+    const l extern c fn(*void, *void, i32, *void, *void) void = eiLoadIcon
+    const f extern c fn(*void, *void) *void = eiLoadFinish
+    gobject.SetSlot(table, 0, pointerAddress(m))
+    gobject.SetSlot(table, 1, pointerAddress(l))
+    gobject.SetSlot(table, 2, pointerAddress(f))
+}
+
+extern c fn eiActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_ei_activate {
+    discard instance
+    if isNull(context) return
+    const pInit extern c fn(*void, *void) void = eiProvIfaceInit
+    const prov = plugins.NewInterfaceObject(
+        "SingularityExeIconProvider",
+        plugins.FileIconProviderType(),
+        pointerAddress(pInit)
+    )
+    // SAFETY: single-threaded main loop owns provider and FilesPluginContext.
+    unsafe {
+        eiContextAddr = pointerAddress(gobject.Own(context, false))
+        eiProvAddr = pointerAddress(prov)
+        const ctx = plugins.FilesPluginContextFrom(context, false)
+        ctx.AddFileIconProvider(prov)
+    }
+}
+
+extern c fn eiDeactivate(
+    instance *void
+) void as singularity_plugin_ei_deactivate {
+    discard instance
+    // SAFETY: single-threaded main loop removes provider and unrefs handles.
+    unsafe {
+        if eiProvAddr != 0 {
+            const pPtr = pointerFromAddress<*void>(eiProvAddr)
+            if eiContextAddr != 0 {
+                const ctx = plugins.FilesPluginContextFrom(
+                    pointerFromAddress<*void>(eiContextAddr),
+                    false
+                )
+                ctx.RemoveFileIconProvider(pPtr)
+            }
+            gobject.Unref(pPtr)
+            eiProvAddr = 0
+        }
+        if eiContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(eiContextAddr))
+            eiContextAddr = 0
+        }
+    }
+}
+
+extern c fn eiIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ei_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = eiActivate
+    const deact extern c fn(*void) void = eiDeactivate
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = eiIfaceInit
+    discard plugins.RegisterInterfaceExtension(
+        module,
+        "SingularityExeIconPlugin",
+        plugins.FilesPluginType(),
+        pointerAddress(init)
+    )
+}

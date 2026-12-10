@@ -1,0 +1,288 @@
+package singularity.plugin.sensors
+
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.fs
+import std.text
+import texts
+
+export c var snContextAddr usize as singularity_plugin_sn_ctx = 0
+export c var snPanelAddr usize as singularity_plugin_sn_panel = 0
+export c var snLabelAddr usize as singularity_plugin_sn_lbl = 0
+export c var snSidebarAddr usize as singularity_plugin_sn_side = 0
+export c var snSideTextAddr usize as singularity_plugin_sn_stxt = 0
+export c var snTimer u32 as singularity_plugin_sn_timer = 0
+
+fn parseUnsigned(raw String) u64 {
+    var total u64 = 0
+    var started = false
+    var i u64 = 0
+    const length = text.ByteLen(raw)
+    while i < length {
+        const b = texts.ByteAt(raw, i)
+        if b >= 48 && b <= 57 {
+            started = true
+            total = total * 10 + u64.From(b - 48)
+        } else {
+            if started break
+        }
+        i += 1
+    }
+    total
+}
+
+fn readThermalZones() texts.List {
+    var readings = texts.NewList()
+    var reader = match fs.OpenDir("/sys/class/thermal") {
+        Ok(opened): opened
+        Err(_): { return readings }
+    }
+    while true {
+        const next = reader.Next() else {
+            break
+        }
+        const entry = match next {
+            Some(found): found
+            None: { break }
+        }
+        if !text.StartsWith(entry, "thermal_zone") continue
+        const base = "/sys/class/thermal/" + entry
+        const rawTemp = fs.ReadTextSync(base + "/temp", 64) else {
+            continue
+        }
+        const kind = fs.ReadTextSync(base + "/type", 128) else {
+            continue
+        }
+        const temp = parseUnsigned(rawTemp)
+        if temp > 0 && temp < 150000 {
+            readings.Append(texts.Trim(kind) + ": " + formatSensorTemp(temp))
+        }
+    }
+    // The readings are already taken; a failed close loses nothing.
+    discard reader.Close()
+    readings
+}
+
+fn readHwmonTemps() texts.List {
+    var readings = texts.NewList()
+    var reader = match fs.OpenDir("/sys/class/hwmon") {
+        Ok(opened): opened
+        Err(_): { return readings }
+    }
+    while true {
+        const next = reader.Next() else {
+            break
+        }
+        const entry = match next {
+            Some(found): found
+            None: { break }
+        }
+        if !text.StartsWith(entry, "hwmon") continue
+        const base = "/sys/class/hwmon/" + entry
+        const chip = fs.ReadTextSync(base + "/name", 128) else {
+            continue
+        }
+        const rawTemp = fs.ReadTextSync(base + "/temp1_input", 64) else {
+            continue
+        }
+        const temp = parseUnsigned(rawTemp)
+        if temp > 0 && temp < 150000 {
+            readings.Append(texts.Trim(chip) + ": " + formatSensorTemp(temp))
+        }
+    }
+    // The readings are already taken; a failed close loses nothing.
+    discard reader.Close()
+    readings
+}
+
+fn updateSensors() bool {
+    var readings = readHwmonTemps()
+    if readings.Len() == 0 {
+        readings = readThermalZones()
+    }
+    var shortText = "-- C"
+    if readings.Len() > 0 {
+        const first = readings.At(0)
+        const cut = texts.Cut(first, ": ")
+        if cut.Found {
+            shortText = cut.After + ""
+        } else {
+            shortText = first + ""
+        }
+    }
+    var detail = "No hardware sensors found."
+    if readings.Len() > 0 {
+        detail = texts.Join(readings, "\n")
+    }
+    // SAFETY: single-threaded SIT main loop updates owned sensor labels.
+    unsafe {
+        if snLabelAddr != 0 {
+            const lbl = sit.LabelFrom(
+                pointerFromAddress<*void>(snLabelAddr),
+                false
+            )
+            lbl.SetLabel(shortText)
+        }
+        if snSideTextAddr != 0 {
+            const slbl = sit.LabelFrom(
+                pointerFromAddress<*void>(snSideTextAddr),
+                false
+            )
+            slbl.SetLabel(detail)
+        }
+    }
+    true
+}
+
+extern c fn snActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_sn_activate {
+    discard instance
+    if isNull(context) return
+    const palette = NewPalette(Color { R = 0.12 G = 0.12 B = 0.12 A = 1.0 })
+    discard palette.Neutral.ToHex()
+    const panelBox = sit.NewBox(.Horizontal, 4)
+    panelBox.AddCssClass("sensors-panel")
+    panelBox.SetValign(.Center)
+    const icon = sit.NewImageFromIconName("sensors-temperature-symbolic")
+    icon.SetPixelSize(16)
+    panelBox.Append(icon)
+    const lbl = sit.NewLabel("-- C")
+    lbl.AddCssClass("caption")
+    panelBox.Append(lbl)
+    const sidebar = sit.NewBox(.Vertical, 6)
+    sidebar.AddCssClass("sensors-sidebar")
+    sidebar.SetMarginBottom(12)
+    const header = sit.NewLabel("Hardware Sensors")
+    header.AddCssClass("caption-heading")
+    header.SetHalign(.Start)
+    sidebar.Append(header)
+    const detail = sit.NewLabel("Reading sensors...")
+    detail.AddCssClass("caption")
+    detail.SetHalign(.Start)
+    detail.SetXalign(0.0)
+    sidebar.Append(detail)
+    // SAFETY: single-threaded SIT main loop owns widgets and poll timer.
+    unsafe {
+        snContextAddr = pointerAddress(gobject.Own(context, false))
+        snPanelAddr = pointerAddress(gobject.Own(panelBox.Pointer(), false))
+        snLabelAddr = pointerAddress(gobject.Own(lbl.Pointer(), false))
+        snSidebarAddr = pointerAddress(gobject.Own(sidebar.Pointer(), false))
+        snSideTextAddr = pointerAddress(gobject.Own(detail.Pointer(), false))
+        discard updateSensors()
+        snTimer = glib.TimeoutAddSecondsFull(0,
+            2,
+            fn() bool {
+                updateSensors()
+            }
+        )
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddPanelWidget(
+            pointerFromAddress<*void>(snPanelAddr),
+            sit.AlignValue(.End)
+        )
+        ctx.AddSidebarWidget(pointerFromAddress<*void>(snSidebarAddr))
+    }
+}
+
+extern c fn snDeactivate(
+    instance *void
+) void as singularity_plugin_sn_deactivate {
+    discard instance
+    snReleasePanel()
+    snReleaseSidebar()
+    // SAFETY: single-threaded SIT main loop stops timer and unrefs handles.
+    unsafe {
+        if snTimer != 0 {
+            discard glib.SourceRemove(snTimer)
+            snTimer = 0
+        }
+        if snLabelAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(snLabelAddr))
+            snLabelAddr = 0
+        }
+        if snSideTextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(snSideTextAddr))
+            snSideTextAddr = 0
+        }
+        if snContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(snContextAddr))
+            snContextAddr = 0
+        }
+    }
+}
+
+fn snReleasePanel() void {
+    // SAFETY: single-threaded SIT main loop removes and unrefs the widget.
+    unsafe {
+        if snPanelAddr == 0 return
+        const pPtr = pointerFromAddress<*void>(snPanelAddr)
+        if snContextAddr != 0 {
+            const ctx = plugins.PluginContextFrom(
+                pointerFromAddress<*void>(snContextAddr),
+                false
+            )
+            ctx.RemovePanelWidget(pPtr)
+        }
+        gobject.Unref(pPtr)
+        snPanelAddr = 0
+    }
+}
+
+fn snReleaseSidebar() void {
+    // SAFETY: single-threaded SIT main loop removes and unrefs the widget.
+    unsafe {
+        if snSidebarAddr == 0 return
+        const sPtr = pointerFromAddress<*void>(snSidebarAddr)
+        if snContextAddr != 0 {
+            const ctx = plugins.PluginContextFrom(
+                pointerFromAddress<*void>(snContextAddr),
+                false
+            )
+            ctx.RemoveSidebarWidget(sPtr)
+        }
+        gobject.Unref(sPtr)
+        snSidebarAddr = 0
+    }
+}
+
+extern c fn snSettingsWidget(
+    instance *void
+) *void as singularity_plugin_sn_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        "Displays hardware temperature sensors in the panel and sidebar."
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn snIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_sn_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = snActivate
+    const deact extern c fn(*void) void = snDeactivate
+    const settings extern c fn(*void) *void = snSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = snIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "SensorsPlugin",
+        pointerAddress(init)
+    )
+}

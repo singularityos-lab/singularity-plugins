@@ -1,0 +1,253 @@
+package singularity.plugin.emoji_search
+
+import sinty.plugins as plugins
+import sit.display as display
+import sit.glib as glib
+import sit.gobject as gobject
+import std.text
+import texts
+
+export c var emContextAddr usize as singularity_plugin_em_ctx = 0
+export c var emProviderAddr usize as singularity_plugin_em_prov = 0
+
+fn emojiEntries() [22]String {
+    [
+        "😀\thappy smile face grin",
+        "😂\tlaugh crying joy lol",
+        "❤️\theart love red",
+        "🔥\tfire hot lit flame",
+        "👍\tthumbs up like ok approve",
+        "👎\tthumbs down dislike",
+        "🎉\tparty celebration tada",
+        "🚀\trocket launch ship",
+        "✨\tsparkle shiny magic",
+        "🤔\tthink hmm wonder",
+        "😴\tsleep tired zzz",
+        "🍕\tpizza food",
+        "☕\tcoffee tea drink",
+        "🐍\tsnake python",
+        "🐧\tpenguin linux",
+        "🍎\tapple fruit mac",
+        "💻\tlaptop computer",
+        "🎵\tnote music sound",
+        "📷\tcamera photo picture",
+        "✅\tcheck done ok yes",
+        "❌\tx no fail cross",
+        "⚠️\twarning alert"
+    ]
+}
+
+// Finds emoji matching query (case-insensitive substring over keywords).
+fn SearchEmoji(query String) texts.List {
+    const lower = glib.Utf8Strdown(texts.Trim(query), -1)
+    var results = texts.NewList()
+    if lower == "" return results
+    const table = emojiEntries()
+    var index usize = 0
+    while index < len(table) {
+        const cut = texts.Cut(table[index], "\t")
+        if cut.Found {
+            const kws = glib.Utf8Strdown(cut.After, -1)
+            if text.Contains(kws, lower) {
+                results.Append(cut.Before + "\t" + kws)
+            }
+        }
+        index += 1
+    }
+    results
+}
+
+// Copies the selected emoji to the default display clipboard.
+fn CopyEmoji(emoji String) void {
+    match display.DisplayGetDefault() {
+        Some(disp): display.ClipboardSetText(disp.GetClipboard(), emoji)
+        None: {}
+    }
+}
+
+fn emScore(keywords String, lower String) i32 {
+    if !text.Contains(keywords, lower) return 0
+    if text.StartsWith(keywords, lower) return 700
+    400
+}
+
+fn emResult(entry String, lower String) Option<*void> {
+    const cut = texts.Cut(entry, "\t")
+    if !cut.Found return .None
+    const kws = glib.Utf8Strdown(cut.After, -1)
+    const score = emScore(kws, lower)
+    if score == 0 return .None
+    const emojiText = cut.Before + ""
+    const item = plugins.NewSearchResult(emojiText, kws, "", score)
+    discard gobject.ConnectBare(
+        item,
+        "activated",
+        fn() void capture($emojiText) {
+            CopyEmoji(emojiText)
+        }
+    )
+    .Some(item)
+}
+
+fn emBuildResults(lower String) *void {
+    const table = emojiEntries()
+    // SAFETY: builds a GList of owned SingularitySearchResult GObjects.
+    unsafe {
+        var list = null<*void>()
+        if lower == "" return list
+        var index usize = 0
+        while index < len(table) {
+            match emResult(table[index], lower) {
+                Some(item): { list = plugins.GListAppend(list, item) }
+                None: {}
+            }
+            index += 1
+        }
+        return list
+    }
+}
+
+extern c fn emSearch(
+    instance *void,
+    query *const u8,
+    cancellable *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_em_search {
+    var queryText = ""
+    // SAFETY: query is a borrowed NUL-terminated C string or null.
+    unsafe {
+        if !isNull(query) {
+            queryText = glib.TextFromPointer(query)
+        }
+        const lower = glib.Utf8Strdown(texts.Trim(queryText), -1)
+        const list = emBuildResults(lower)
+        plugins.TaskCompletePointer(
+            instance,
+            cancellable,
+            callback,
+            userData,
+            list
+        )
+    }
+}
+
+extern c fn emSearchFinish(
+    instance *void,
+    res *void,
+    error **void
+) *void as singularity_plugin_em_search_finish {
+    discard instance
+    plugins.TaskPropagatePointer(res, error)
+}
+
+extern c fn emGetId(instance *void) *const u8 as singularity_plugin_em_id {
+    discard instance
+    // SAFETY: static C string literal lives for the lifetime of the module.
+    unsafe {
+        return cString("emoji")
+    }
+}
+
+extern c fn emGetName(instance *void) *const u8 as singularity_plugin_em_name {
+    discard instance
+    // SAFETY: static C string literal lives for the lifetime of the module.
+    unsafe {
+        return cString("Emoji")
+    }
+}
+
+extern c fn emProviderIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_em_prov_iface_init {
+    discard data
+    const s extern c fn(*void, *const u8, *void, *void, *void) void = emSearch
+    const sf extern c fn(*void, *void, **void) *void = emSearchFinish
+    const gi extern c fn(*void) *const u8 = emGetId
+    const gn extern c fn(*void) *const u8 = emGetName
+    gobject.SetSlot(table, 0, pointerAddress(s))
+    gobject.SetSlot(table, 1, pointerAddress(sf))
+    gobject.SetSlot(table, 2, pointerAddress(gi))
+    gobject.SetSlot(table, 3, pointerAddress(gn))
+}
+
+extern c fn emActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_em_activate {
+    discard instance
+    if isNull(context) return
+    const init extern c fn(*void, *void) void = emProviderIfaceInit
+    const provider = plugins.NewInterfaceObject(
+        "EmojiSearchProvider",
+        plugins.SearchProviderType(),
+        pointerAddress(init)
+    )
+    // SAFETY: single-threaded SIT main loop owns provider and context.
+    unsafe {
+        emContextAddr = pointerAddress(gobject.Own(context, false))
+        emProviderAddr = pointerAddress(provider)
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddSearchProvider(provider)
+    }
+}
+
+extern c fn emDeactivate(
+    instance *void
+) void as singularity_plugin_em_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop tears down provider and context.
+    unsafe {
+        if emProviderAddr != 0 {
+            const pPtr = pointerFromAddress<*void>(emProviderAddr)
+            if emContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(emContextAddr),
+                    false
+                )
+                ctx.RemoveSearchProvider(pPtr)
+            }
+            gobject.Unref(pPtr)
+            emProviderAddr = 0
+        }
+        if emContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(emContextAddr))
+            emContextAddr = 0
+        }
+    }
+}
+
+extern c fn emSettingsWidget(
+    instance *void
+) *void as singularity_plugin_em_settings {
+    discard instance
+    // SAFETY: null means no settings widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn emIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_em_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = emActivate
+    const deact extern c fn(*void) void = emDeactivate
+    const settings extern c fn(*void) *void = emSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = emIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "EmojiSearchPlugin",
+        pointerAddress(init)
+    )
+}

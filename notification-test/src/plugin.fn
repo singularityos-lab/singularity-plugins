@@ -1,0 +1,89 @@
+package singularity.plugin.notification_test
+
+import sinty.plugins as plugins
+import sit
+import sit.gobject as gobject
+
+export c var notifyContextAddr usize as singularity_plugin_notify_test_ctx = 0
+
+extern c fn notifyActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_notify_test_activate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop owns plugin lifecycle.
+    unsafe {
+        if notifyContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(notifyContextAddr))
+            notifyContextAddr = 0
+        }
+        if !isNull(context) {
+            notifyContextAddr = pointerAddress(gobject.Own(context, false))
+            const handle = plugins.PluginContextFrom(context, false)
+            handle.Notify(
+                "Plugin Loaded",
+                "The Notification Test Plugin has been activated!"
+            )
+        }
+    }
+}
+
+extern c fn notifyDeactivate(
+    instance *void
+) void as singularity_plugin_notify_test_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop owns plugin lifecycle.
+    unsafe {
+        if notifyContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(notifyContextAddr))
+            notifyContextAddr = 0
+        }
+    }
+}
+
+extern c fn notifySettingsWidget(
+    instance *void
+) *void as singularity_plugin_notify_test_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 10)
+    box.Append(sit.NewLabel("Notification Test Plugin"))
+    const button = sit.NewButtonWithLabel("Send Test Notification")
+    discard button.ConnectClicked(
+        fn() void {
+            // SAFETY: notifyContextAddr stays valid until deactivate.
+            unsafe {
+                if notifyContextAddr != 0 {
+                    const ptr = pointerFromAddress<*void>(notifyContextAddr)
+                    const handle = plugins.PluginContextFrom(ptr, false)
+                    handle.Notify("Manual Trigger", "Button clicked!")
+                }
+            }
+        }
+    )
+    box.Append(button)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn notifyIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_notify_test_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = notifyActivate
+    const deact extern c fn(*void) void = notifyDeactivate
+    const settings extern c fn(*void) *void = notifySettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers the notification-test plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = notifyIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "NotificationTestPlugin",
+        pointerAddress(init)
+    )
+}

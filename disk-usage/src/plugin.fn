@@ -1,0 +1,306 @@
+package singularity.plugin.disk_usage
+
+import sinty.plugins as plugins
+import sit
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.fs
+import texts
+
+export c var duContextAddr usize as singularity_plugin_du_ctx = 0
+export c var duWidgetAddr usize as singularity_plugin_du_widget = 0
+export c var duTimer u32 as singularity_plugin_du_timer = 0
+export c var duCount i32 as singularity_plugin_du_count = 0
+export c var duSize0Addr usize as singularity_plugin_du_s0 = 0
+export c var duSize1Addr usize as singularity_plugin_du_s1 = 0
+export c var duSize2Addr usize as singularity_plugin_du_s2 = 0
+export c var duBar0Addr usize as singularity_plugin_du_b0 = 0
+export c var duBar1Addr usize as singularity_plugin_du_b1 = 0
+export c var duBar2Addr usize as singularity_plugin_du_b2 = 0
+
+fn formatBytes(bytes u64) String {
+    const gb u64 = 1073741824
+    const mb u64 = 1048576
+    if bytes >= gb {
+        const whole = bytes / gb
+        const tenths = ((bytes % gb) * 10) / gb
+        return format.U64(whole) + "." + format.U64(tenths) + " GB"
+    }
+    if bytes >= mb {
+        const whole = bytes / mb
+        const tenths = ((bytes % mb) * 10) / mb
+        return format.U64(whole) + "." + format.U64(tenths) + " MB"
+    }
+    format.U64(bytes / 1024) + " KB"
+}
+
+fn isDir(path String) bool {
+    const ok = fs.IsDirectory(path) else {
+        return false
+    }
+    ok
+}
+
+fn collectMounts() texts.List {
+    var mounts = texts.NewList()
+    const home = glib.GetHomeDir()
+    mounts.Append("/")
+    if home != "" && home != "/" && isDir(home) {
+        const rootInfo = gio.ReadFilesystemUsage("/")
+        const homeInfo = gio.ReadFilesystemUsage(home)
+        match rootInfo {
+            Some(r): match homeInfo {
+                Some(h): {
+                    if h.Size != r.Size || h.Used != r.Used {
+                        mounts.Append(home + "")
+                    }
+                }
+                None: {}
+            }
+            None: {
+                mounts.Append(home + "")
+            }
+        }
+    }
+    if home != "/home" && isDir("/home") && !mounts.Contains("/home") {
+        const rootInfo = gio.ReadFilesystemUsage("/")
+        const homeInfo = gio.ReadFilesystemUsage("/home")
+        match rootInfo {
+            Some(r): match homeInfo {
+                Some(h): {
+                    if h.Size != r.Size || h.Used != r.Used {
+                        mounts.Append("/home")
+                    }
+                }
+                None: {}
+            }
+            None: {}
+        }
+    }
+    mounts
+}
+
+fn updateRow(mountPath String, sizeAddr usize, barAddr usize) void {
+    if sizeAddr == 0 || barAddr == 0 return
+    const usage = match gio.ReadFilesystemUsage(mountPath) {
+        Some(found): found
+        None: { return }
+    }
+    const used = usage.Used
+    var fraction f64 = 0.0
+    if usage.Size > 0 {
+        const part = f64.From(used) else {
+            return
+        }
+        const whole = f64.From(usage.Size) else {
+            return
+        }
+        fraction = part / whole
+    }
+    // SAFETY: size and bar widgets stay owned until deactivate.
+    unsafe {
+        const lbl = sit.LabelFrom(pointerFromAddress<*void>(sizeAddr), false)
+        lbl.SetLabel(formatBytes(used) + " / " + formatBytes(usage.Size))
+        const bar = sit.ProgressBarFrom(
+            pointerFromAddress<*void>(barAddr),
+            false
+        )
+        bar.SetFraction(fraction)
+    }
+}
+
+fn refreshDiskUsage() void {
+    const mounts = collectMounts()
+    // SAFETY: single-threaded SIT main loop updates owned row widgets.
+    unsafe {
+        if duCount >= 1 && mounts.Len() >= 1 {
+            updateRow(mounts.At(0), duSize0Addr, duBar0Addr)
+        }
+        if duCount >= 2 && mounts.Len() >= 2 {
+            updateRow(mounts.At(1), duSize1Addr, duBar1Addr)
+        }
+        if duCount >= 3 && mounts.Len() >= 3 {
+            updateRow(mounts.At(2), duSize2Addr, duBar2Addr)
+        }
+    }
+}
+
+fn buildMountRow(mountPath String, slot i32) sit.Box {
+    const row = sit.NewBox(.Vertical, 4)
+    const infoRow = sit.NewBox(.Horizontal, 4)
+    var display = mountPath + ""
+    if mountPath == glib.GetHomeDir() {
+        display = "Home"
+    }
+    const nameLbl = sit.NewLabel(display)
+    nameLbl.AddCssClass("caption")
+    nameLbl.SetHalign(.Start)
+    nameLbl.SetHexpand(true)
+    infoRow.Append(nameLbl)
+    const sizeLbl = sit.NewLabel("...")
+    sizeLbl.AddCssClass("caption")
+    sizeLbl.AddCssClass("dim-label")
+    infoRow.Append(sizeLbl)
+    row.Append(infoRow)
+    const bar = sit.NewProgressBar()
+    bar.AddCssClass("disk-usage-bar")
+    row.Append(bar)
+    const sizeAddr = pointerAddress(gobject.Own(sizeLbl.Pointer(), false))
+    const barAddr = pointerAddress(gobject.Own(bar.Pointer(), false))
+    // SAFETY: single-threaded SIT main loop stores widget references.
+    unsafe {
+        if slot == 0 {
+            duSize0Addr = sizeAddr
+            duBar0Addr = barAddr
+        } else {
+            if slot == 1 {
+                duSize1Addr = sizeAddr
+                duBar1Addr = barAddr
+            } else {
+                duSize2Addr = sizeAddr
+                duBar2Addr = barAddr
+            }
+        }
+    }
+    row
+}
+
+fn unrefSlot(addr usize) void {
+    if addr == 0 return
+    // SAFETY: address was created via gobject.Own.
+    unsafe {
+        gobject.Unref(pointerFromAddress<*void>(addr))
+    }
+}
+
+extern c fn duActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_du_activate {
+    discard instance
+    if isNull(context) return
+    const sidebar = sit.NewBox(.Vertical, 8)
+    sidebar.AddCssClass("disk-usage-widget")
+    sidebar.SetMarginBottom(12)
+    const header = sit.NewBox(.Horizontal, 8)
+    const icon = sit.NewImageFromIconName("drive-harddisk-symbolic")
+    icon.SetPixelSize(16)
+    header.Append(icon)
+    const title = sit.NewLabel("Disk Usage")
+    title.AddCssClass("caption-heading")
+    title.SetHalign(.Start)
+    title.SetHexpand(true)
+    header.Append(title)
+    sidebar.Append(header)
+    const mounts = collectMounts()
+    var count = mounts.Len()
+    if count > 3 {
+        count = 3
+    }
+    var index = 0
+    while index < count {
+        sidebar.Append(buildMountRow(mounts.At(index), index))
+        index += 1
+    }
+    // SAFETY: single-threaded SIT main loop owns plugin handles and timer.
+    unsafe {
+        duCount = count
+        duContextAddr = pointerAddress(gobject.Own(context, false))
+        duWidgetAddr = pointerAddress(gobject.Own(sidebar.Pointer(), false))
+        refreshDiskUsage()
+        duTimer = glib.TimeoutAddSecondsFull(0,
+            30,
+            fn() bool {
+                refreshDiskUsage()
+                true
+            }
+        )
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddSidebarWidget(pointerFromAddress<*void>(duWidgetAddr))
+    }
+}
+
+extern c fn duDeactivate(
+    instance *void
+) void as singularity_plugin_du_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop removes timer and widgets.
+    unsafe {
+        if duTimer != 0 {
+            discard glib.SourceRemove(duTimer)
+            duTimer = 0
+        }
+        if duWidgetAddr != 0 {
+            const wPtr = pointerFromAddress<*void>(duWidgetAddr)
+            if duContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(duContextAddr),
+                    false
+                )
+                ctx.RemoveSidebarWidget(wPtr)
+            }
+            gobject.Unref(wPtr)
+            duWidgetAddr = 0
+        }
+        unrefSlot(duSize0Addr)
+        unrefSlot(duSize1Addr)
+        unrefSlot(duSize2Addr)
+        unrefSlot(duBar0Addr)
+        unrefSlot(duBar1Addr)
+        unrefSlot(duBar2Addr)
+        duSize0Addr = 0
+        duSize1Addr = 0
+        duSize2Addr = 0
+        duBar0Addr = 0
+        duBar1Addr = 0
+        duBar2Addr = 0
+        duCount = 0
+        if duContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(duContextAddr))
+            duContextAddr = 0
+        }
+    }
+}
+
+extern c fn duSettingsWidget(
+    instance *void
+) *void as singularity_plugin_du_settings {
+    discard instance
+    const lbl = sit.NewLabel(
+        "Shows disk usage for / and home mount points. " +
+        "Updates every 30 seconds."
+    )
+    lbl.SetMarginTop(12)
+    lbl.SetMarginBottom(12)
+    lbl.SetMarginStart(12)
+    lbl.SetMarginEnd(12)
+    lbl.SetWrap(true)
+    lbl.SetHalign(.Start)
+    gobject.Own(lbl.Pointer(), false)
+}
+
+extern c fn duIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_du_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = duActivate
+    const deact extern c fn(*void) void = duDeactivate
+    const settings extern c fn(*void) *void = duSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = duIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "DiskUsagePlugin",
+        pointerAddress(init)
+    )
+}

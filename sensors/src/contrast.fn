@@ -1,0 +1,189 @@
+package singularity.plugin.sensors
+
+import sinty.numeric as numeric
+import std.format
+import std.text
+import texts
+
+// Preferred WCAG AAA contrast ratio target.
+fn TargetPreferred() f64 {
+    7.0
+}
+
+// Minimum WCAG AA contrast ratio target.
+fn TargetMinimum() f64 {
+    4.5
+}
+
+// RGBA color with channels in [0.0, 1.0].
+struct Color {
+    // Red channel.
+    R f64
+    // Green channel.
+    G f64
+    // Blue channel.
+    B f64
+    // Alpha channel.
+    A f64
+
+    // Formats the color as #rrggbb.
+    fn ToHex(self) String {
+        "#" + hexByte(toByte(self.R)) + hexByte(toByte(self.G)) +
+            hexByte(toByte(self.B))
+    }
+}
+
+fn clamp01(v f64) f64 {
+    if v < 0.0 return 0.0
+    if v > 1.0 return 1.0
+    v
+}
+
+fn toByte(v f64) u32 {
+    const scaled = clamp01(v) * 255.0 + 0.5
+    const b = u32.From(scaled) else {
+        return 0
+    }
+    if b > 255 return 255
+    b
+}
+
+fn hexByte(b u32) String {
+    const out = texts.FormatUnsigned(u64.From(b), 16)
+    if text.ByteLen(out) < 2 return "0" + out
+    out
+}
+
+fn linearize(c f64) f64 {
+    if c <= 0.04045 return c / 12.92
+    numeric.Pow((c + 0.055) / 1.055, 2.4)
+}
+
+// Returns WCAG relative luminance of c.
+fn RelativeLuminance(c Color) f64 {
+    0.2126 * linearize(c.R) + 0.7152 * linearize(c.G) +
+        0.0722 * linearize(c.B)
+}
+
+// Returns the WCAG contrast ratio between a and b.
+fn ContrastRatio(a Color, b Color) f64 {
+    const la = RelativeLuminance(a)
+    const lb = RelativeLuminance(b)
+    var hi = la
+    var lo = lb
+    if lb > la {
+        hi = lb
+        lo = la
+    }
+    (hi + 0.05) / (lo + 0.05)
+}
+
+// Alpha-composites fg over under.
+fn Composite(fg Color, under Color) Color {
+    const a = clamp01(fg.A)
+    const inv = 1.0 - a
+    Color {
+        R = fg.R * a + under.R * inv
+        G = fg.G * a + under.G * inv
+        B = fg.B * a + under.B * inv
+        A = 1.0
+    }
+}
+
+// Linearly interpolates between from and to.
+fn Mix(from Color, to Color, t f64) Color {
+    Color {
+        R = from.R + (to.R - from.R) * t
+        G = from.G + (to.G - from.G) * t
+        B = from.B + (to.B - from.B) * t
+        A = 1.0
+    }
+}
+
+// Near-black neutral foreground.
+fn NearBlack() Color {
+    Color { R = 0.08 G = 0.08 B = 0.08 A = 1.0 }
+}
+
+// Near-white neutral foreground.
+fn NearWhite() Color {
+    Color { R = 0.96 G = 0.96 B = 0.96 A = 1.0 }
+}
+
+// Picks the highest-contrast neutral foreground for bg.
+fn NeutralFor(bg Color) Color {
+    const dark = NearBlack()
+    const light = NearWhite()
+    var best = light
+    if ContrastRatio(dark, bg) >= ContrastRatio(light, bg) {
+        best = dark
+    }
+    if ContrastRatio(best, bg) >= TargetPreferred() return best
+    const black = Color { R = 0.0 G = 0.0 B = 0.0 A = 1.0 }
+    const white = Color { R = 1.0 G = 1.0 B = 1.0 A = 1.0 }
+    if ContrastRatio(black, bg) >= ContrastRatio(white, bg) return black
+    white
+}
+
+// Fallback semantic color for a role on dark or light backgrounds.
+fn FallbackFor(role String, darkBackground bool) Color {
+    if role == "error" {
+        if darkBackground return Color { R = 1.0 G = 0.45 B = 0.42 A = 1.0 }
+        return Color { R = 0.70 G = 0.06 B = 0.08 A = 1.0 }
+    }
+    if role == "warning" {
+        if darkBackground return Color { R = 1.0 G = 0.72 B = 0.25 A = 1.0 }
+        return Color { R = 0.60 G = 0.33 B = 0.0 A = 1.0 }
+    }
+    if role == "accent" {
+        if darkBackground return Color { R = 0.55 G = 0.75 B = 1.0 A = 1.0 }
+        return Color { R = 0.05 G = 0.30 B = 0.72 A = 1.0 }
+    }
+    if darkBackground return Color { R = 0.45 G = 0.90 B = 0.55 A = 1.0 }
+    Color { R = 0.05 G = 0.42 B = 0.15 A = 1.0 }
+}
+
+// High-contrast palette derived for a background surface.
+struct Palette {
+    // Surface background color.
+    Bg Color
+    // Primary foreground color.
+    Neutral Color
+    // Muted secondary foreground color.
+    Muted Color
+    // OK status color.
+    Ok Color
+    // Warm/hot status color.
+    Hot Color
+    // Critical status color.
+    Crit Color
+    // Accent color.
+    Accent Color
+}
+
+// Computes a WCAG-compliant sensor palette for bg.
+fn NewPalette(bg Color) Palette {
+    const dark = RelativeLuminance(bg) < 0.18
+    const neutral = NeutralFor(bg)
+    var muted = neutral
+    var i = 1
+    while i <= 20 {
+        const candidate = Mix(neutral, bg, f64.From(i) / 40.0)
+        if ContrastRatio(candidate, bg) < 5.0 break
+        muted = candidate
+        i += 1
+    }
+    Palette {
+        Bg = bg
+        Neutral = neutral
+        Muted = muted
+        Ok = FallbackFor("ok", dark)
+        Hot = FallbackFor("warning", dark)
+        Crit = FallbackFor("error", dark)
+        Accent = FallbackFor("accent", dark)
+    }
+}
+
+fn formatSensorTemp(millideg u64) String {
+    format.U64(millideg / 1000) + " C"
+}

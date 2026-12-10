@@ -1,0 +1,210 @@
+package singularity.plugin.caffeine
+
+import sinty
+import sinty.plugins as plugins
+import sit
+import sit.gobject as gobject
+
+export c var cafContextAddr usize as singularity_plugin_caf_ctx = 0
+export c var cafButtonAddr usize as singularity_plugin_caf_btn = 0
+export c var cafActive i32 as singularity_plugin_caf_active = 0
+export c var cafCookie u32 as singularity_plugin_caf_cookie = 0
+
+fn updateCaffeineButton() void {
+    // SAFETY: single-threaded SIT main loop owns button state.
+    unsafe {
+        if cafButtonAddr == 0 return
+        const btn = sit.ButtonFrom(
+            pointerFromAddress<*void>(cafButtonAddr),
+            false
+        )
+        if cafActive != 0 {
+            btn.SetIconName("emblem-ok-symbolic")
+            btn.AddCssClass("caffeine-active")
+            btn.SetTooltipText("Caffeine: Screen awake (click to disable)")
+            return
+        }
+        btn.SetIconName("applications-games-symbolic")
+        btn.RemoveCssClass("caffeine-active")
+        btn.SetTooltipText("Caffeine: Keep screen awake")
+    }
+}
+
+fn enableCaffeine() void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    var builder = sinty.NewVariantBuilder("r")
+    builder.Add(sinty.VariantText("singularity-caffeine"))
+    builder.Add(sinty.VariantUint32(0))
+    builder.Add(sinty.VariantText("User enabled Caffeine"))
+    builder.Add(sinty.VariantUint32(12))
+    const params = builder.End()
+    bus.CallWith(
+        "org.gnome.SessionManager",
+        "/org/gnome/SessionManager",
+        "org.gnome.SessionManager",
+        "Inhibit",
+        params,
+        0,
+        5000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard problem
+            // SAFETY: single-threaded SIT main loop callback.
+            unsafe {
+                match reply {
+                    Some(found): {
+                        if found.Len() > 0 {
+                            cafCookie = found.At(0).Uint32()
+                            cafActive = 1
+                        }
+                    }
+                    None: {
+                        cafActive = 0
+                    }
+                }
+            }
+            updateCaffeineButton()
+        }
+    )
+}
+
+fn disableCaffeine() void {
+    var cookie u32 = 0
+    // SAFETY: single-threaded SIT main loop owns cookie state.
+    unsafe {
+        cookie = cafCookie
+        cafCookie = 0
+        cafActive = 0
+    }
+    updateCaffeineButton()
+    if cookie == 0 return
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.CallWith(
+        "org.gnome.SessionManager",
+        "/org/gnome/SessionManager",
+        "org.gnome.SessionManager",
+        "Uninhibit",
+        sinty.VariantTuple1(sinty.VariantUint32(cookie)),
+        0,
+        5000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        }
+    )
+}
+
+fn toggleCaffeine() void {
+    var active = false
+    // SAFETY: single-threaded SIT main loop owns active flag.
+    unsafe {
+        active = cafActive != 0
+    }
+    if active {
+        disableCaffeine()
+        return
+    }
+    enableCaffeine()
+}
+
+extern c fn cafActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_caf_activate {
+    discard instance
+    if isNull(context) return
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    button.AddCssClass("panel-button")
+    button.SetIconName("applications-games-symbolic")
+    button.SetTooltipText("Caffeine: Keep screen awake")
+    discard button.ConnectClicked(
+        fn() void {
+            toggleCaffeine()
+        }
+    )
+    // SAFETY: single-threaded SIT main loop owns plugin handles.
+    unsafe {
+        cafContextAddr = pointerAddress(gobject.Own(context, false))
+        cafButtonAddr = pointerAddress(gobject.Own(button.Pointer(), false))
+        cafActive = 0
+        cafCookie = 0
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddPanelWidget(
+            pointerFromAddress<*void>(cafButtonAddr),
+            sit.AlignValue(.End)
+        )
+    }
+}
+
+extern c fn cafDeactivate(
+    instance *void
+) void as singularity_plugin_caf_deactivate {
+    discard instance
+    var active = false
+    // SAFETY: single-threaded SIT main loop tears down caffeine state.
+    unsafe {
+        active = cafActive != 0
+    }
+    if active {
+        disableCaffeine()
+    }
+    // SAFETY: single-threaded SIT main loop releases owned widgets.
+    unsafe {
+        if cafButtonAddr != 0 {
+            const btnPtr = pointerFromAddress<*void>(cafButtonAddr)
+            if cafContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(cafContextAddr),
+                    false
+                )
+                ctx.RemovePanelWidget(btnPtr)
+            }
+            gobject.Unref(btnPtr)
+            cafButtonAddr = 0
+        }
+        if cafContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(cafContextAddr))
+            cafContextAddr = 0
+        }
+    }
+}
+
+extern c fn cafSettingsWidget(
+    instance *void
+) *void as singularity_plugin_caf_settings {
+    discard instance
+    const label = sit.NewLabel(
+        "Click the panel icon to prevent the screen from sleeping."
+    )
+    gobject.Own(label.Pointer(), false)
+}
+
+extern c fn cafIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_caf_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = cafActivate
+    const deact extern c fn(*void) void = cafDeactivate
+    const settings extern c fn(*void) *void = cafSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = cafIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "CaffeinePlugin",
+        pointerAddress(init)
+    )
+}

@@ -1,0 +1,478 @@
+package singularity.plugin.tailscale
+
+import sinty.json as sjson
+import sinty.plugins as plugins
+import sinty.system as system
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.json as tree
+import std.process
+
+export c var tsContextAddr usize as singularity_plugin_ts_ctx = 0
+export c var tsProviderAddr usize as singularity_plugin_ts_prov = 0
+export c var tsConnAddr usize as singularity_plugin_ts_conn = 0
+export c var tsPollTimer u32 as singularity_plugin_ts_timer = 0
+export c var tsAvailable i32 as singularity_plugin_ts_avail = 0
+export c var tsState i32 as singularity_plugin_ts_state = 0
+export c var tsNeedsLogin i32 as singularity_plugin_ts_login = 0
+export c var tsNameAddr usize as singularity_plugin_ts_name = 0
+
+fn tsCurrentName() String {
+    // SAFETY: tsNameAddr holds a g_strdup'd NUL-terminated string or 0.
+    unsafe {
+        if tsNameAddr == 0 return "Tailscale"
+        return glib.TextFromPointer(pointerFromAddress<*const u8>(tsNameAddr))
+    }
+}
+
+fn tsSetName(name String) void {
+    // SAFETY: replaces the owned g_strdup string under single-threaded loop.
+    unsafe {
+        if tsNameAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(tsNameAddr))
+        }
+        tsNameAddr = pointerAddress(plugins.DupCText(name))
+    }
+}
+
+fn tsRunCommand(args [String]) bool {
+    const out = process.Run(
+        "tailscale",
+        args,
+        [],
+        process.DefaultOptions()
+    ) else {
+        return false
+    }
+    out.ExitCode == 0
+}
+
+fn tsObjText(&obj tree.Object, key String) String {
+    match obj.Take(key) {
+        Some(value): match sjson.TextOf(value) {
+            Some(found): found
+            None: ""
+        }
+        None: ""
+    }
+}
+
+fn tsRefreshStatus() void {
+    // SAFETY: single-threaded SIT main loop updates connection state.
+    unsafe {
+        if tsAvailable == 0 return
+    }
+    const out = process.Run(
+        "tailscale",
+        ["status", "--json"],
+        [],
+        process.DefaultOptions()
+    ) else {
+        return
+    }
+    const report = out.Stdout.Text() else {
+        return
+    }
+    var newState i32 = 0
+    var needsLogin i32 = 0
+    var nextName = "Tailscale"
+    const parsed = tree.Parse(report) else {
+        tsApplyState(newState, needsLogin, nextName)
+        return
+    }
+    var root = match parsed {
+        Object(members): members
+        _: {
+            tsApplyState(newState, needsLogin, nextName)
+            return
+        }
+    }
+    const backend = tsObjText(&root, "BackendState")
+    if backend == "Running" {
+        newState = 2
+    } else {
+        if backend == "Starting" {
+            newState = 1
+        }
+    }
+    if backend == "NeedsLogin" || backend == "NoState" {
+        needsLogin = 1
+    }
+    match root.Take("Self") {
+        Some(value): match value {
+            Object(selfMembers): {
+                var selfObj = selfMembers
+                const host = tsObjText(&selfObj, "HostName")
+                if host != "" {
+                    nextName = "Tailscale (" + host + ")"
+                }
+            }
+            _: {}
+        }
+        None: {}
+    }
+    tsApplyState(newState, needsLogin, nextName)
+}
+
+fn tsApplyState(newState i32, needsLogin i32, nextName String) void {
+    const prevName = tsCurrentName()
+    var changed = false
+    // SAFETY: single-threaded SIT main loop updates Tailscale state.
+    unsafe {
+        if newState != tsState || prevName != nextName {
+            changed = true
+        }
+        tsState = newState
+        tsNeedsLogin = needsLogin
+    }
+    tsSetName(nextName)
+    if changed {
+        // SAFETY: tsProviderAddr lives until deactivate.
+        unsafe {
+            if tsProviderAddr != 0 {
+                plugins.EmitSignal(
+                    pointerFromAddress<*void>(tsProviderAddr),
+                    "changed"
+                )
+            }
+        }
+    }
+}
+
+extern c fn tsConnActivate(
+    instance *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_ts_conn_activate {
+    var ok = false
+    // SAFETY: single-threaded SIT main loop checks login flag and runs CLI.
+    unsafe {
+        if tsNeedsLogin != 0 {
+            if tsProviderAddr != 0 {
+                plugins.EmitActionResult(
+                    pointerFromAddress<*void>(tsProviderAddr),
+                    false,
+                    "Tailscale needs login. Open a terminal and run: " +
+                    "tailscale login"
+                )
+            }
+        } else {
+            ok = tsRunCommand(["up"])
+            if !ok && tsProviderAddr != 0 {
+                plugins.EmitActionResult(
+                    pointerFromAddress<*void>(tsProviderAddr),
+                    false,
+                    "Could not bring Tailscale up."
+                )
+            }
+            tsRefreshStatus()
+        }
+        plugins.TaskCompleteBool(
+            instance,
+            null<*void>(),
+            callback,
+            userData,
+            ok
+        )
+    }
+}
+
+extern c fn tsConnFinishBool(
+    instance *void,
+    res *void,
+    error **void
+) i32 as singularity_plugin_ts_conn_finish_bool {
+    discard instance
+    glib.FromBool(plugins.TaskPropagateBool(res, error))
+}
+
+extern c fn tsConnDeactivate(
+    instance *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_ts_conn_deactivate {
+    const ok = tsRunCommand(["down"])
+    // SAFETY: single-threaded SIT main loop reports error and finishes task.
+    unsafe {
+        if !ok && tsProviderAddr != 0 {
+            plugins.EmitActionResult(
+                pointerFromAddress<*void>(tsProviderAddr),
+                false,
+                "Could not bring Tailscale down."
+            )
+        }
+        tsRefreshStatus()
+        plugins.TaskCompleteBool(
+            instance,
+            null<*void>(),
+            callback,
+            userData,
+            ok
+        )
+    }
+}
+
+extern c fn tsConnRemove(
+    instance *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_ts_conn_remove {
+    // SAFETY: completes GTask with false (use tailscale logout instead).
+    unsafe {
+        plugins.TaskCompleteBool(
+            instance,
+            null<*void>(),
+            callback,
+            userData,
+            false
+        )
+    }
+}
+
+extern c fn tsConnId(
+    instance *void
+) *const u8 as singularity_plugin_ts_conn_id {
+    discard instance
+    // SAFETY: static C string literal lives for module lifetime.
+    unsafe {
+        return cString("tailscale")
+    }
+}
+
+extern c fn tsConnDisplayName(
+    instance *void
+) *const u8 as singularity_plugin_ts_conn_name {
+    discard instance
+    // SAFETY: tsNameAddr is a NUL-terminated string owned by the module.
+    unsafe {
+        if tsNameAddr != 0 return pointerFromAddress<*const u8>(tsNameAddr)
+        return cString("Tailscale")
+    }
+}
+
+extern c fn tsConnState(
+    instance *void
+) i32 as singularity_plugin_ts_conn_state {
+    discard instance
+    // SAFETY: single-threaded SIT main loop owns state integer.
+    unsafe {
+        return tsState
+    }
+}
+
+extern c fn tsConnIcon(
+    instance *void
+) *const u8 as singularity_plugin_ts_conn_icon {
+    discard instance
+    // SAFETY: static C string literal lives for module lifetime.
+    unsafe {
+        return cString("network-vpn-symbolic")
+    }
+}
+
+extern c fn tsConnCanRemove(
+    instance *void
+) i32 as singularity_plugin_ts_conn_can_remove {
+    discard instance
+    0
+}
+
+extern c fn tsConnIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ts_conn_iface_init {
+    discard data
+    const act extern c fn(*void, *void, *void) void = tsConnActivate
+    const fin extern c fn(*void, *void, **void) i32 = tsConnFinishBool
+    const deact extern c fn(*void, *void, *void) void = tsConnDeactivate
+    const rem extern c fn(*void, *void, *void) void = tsConnRemove
+    const gid extern c fn(*void) *const u8 = tsConnId
+    const gname extern c fn(*void) *const u8 = tsConnDisplayName
+    const gst extern c fn(*void) i32 = tsConnState
+    const gicon extern c fn(*void) *const u8 = tsConnIcon
+    const gcr extern c fn(*void) i32 = tsConnCanRemove
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(fin))
+    gobject.SetSlot(table, 2, pointerAddress(deact))
+    gobject.SetSlot(table, 3, pointerAddress(fin))
+    gobject.SetSlot(table, 4, pointerAddress(rem))
+    gobject.SetSlot(table, 5, pointerAddress(fin))
+    gobject.SetSlot(table, 6, pointerAddress(gid))
+    gobject.SetSlot(table, 7, pointerAddress(gname))
+    gobject.SetSlot(table, 8, pointerAddress(gst))
+    gobject.SetSlot(table, 9, pointerAddress(gicon))
+    gobject.SetSlot(table, 10, pointerAddress(gcr))
+}
+
+extern c fn tsProvConnections(
+    instance *void
+) *void as singularity_plugin_ts_prov_conns {
+    discard instance
+    // SAFETY: returns a GList with one owned ref to tsConnAddr when available.
+    unsafe {
+        var list = null<*void>()
+        if tsAvailable != 0 && tsConnAddr != 0 {
+            const conn = gobject.Own(
+                pointerFromAddress<*void>(tsConnAddr),
+                false
+            )
+            list = plugins.GListAppend(list, conn)
+        }
+        return list
+    }
+}
+
+extern c fn tsProvId(
+    instance *void
+) *const u8 as singularity_plugin_ts_prov_id {
+    discard instance
+    // SAFETY: static C string literal lives for module lifetime.
+    unsafe {
+        return cString("tailscale")
+    }
+}
+
+extern c fn tsProvDisplayName(
+    instance *void
+) *const u8 as singularity_plugin_ts_prov_name {
+    discard instance
+    // SAFETY: static C string literal lives for module lifetime.
+    unsafe {
+        return cString("Tailscale")
+    }
+}
+
+extern c fn tsProvIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ts_prov_iface_init {
+    discard data
+    const gc extern c fn(*void) *void = tsProvConnections
+    const gi extern c fn(*void) *const u8 = tsProvId
+    const gn extern c fn(*void) *const u8 = tsProvDisplayName
+    gobject.SetSlot(table, 0, pointerAddress(gc))
+    gobject.SetSlot(table, 1, pointerAddress(gi))
+    gobject.SetSlot(table, 2, pointerAddress(gn))
+}
+
+extern c fn tsActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_ts_activate {
+    discard instance
+    if isNull(context) return
+    const cInit extern c fn(*void, *void) void = tsConnIfaceInit
+    const conn = plugins.NewInterfaceObject(
+        "TailscaleVpnConnection",
+        plugins.VpnConnectionType(),
+        pointerAddress(cInit)
+    )
+    const pInit extern c fn(*void, *void) void = tsProvIfaceInit
+    const prov = plugins.NewInterfaceObject(
+        "TailscaleVpnProvider",
+        plugins.VpnProviderType(),
+        pointerAddress(pInit)
+    )
+    const bin = system.FindProgram("tailscale")
+    tsSetName("Tailscale")
+    // SAFETY: single-threaded SIT main loop owns provider and timer.
+    unsafe {
+        tsContextAddr = pointerAddress(gobject.Own(context, false))
+        tsConnAddr = pointerAddress(conn)
+        tsProviderAddr = pointerAddress(prov)
+        tsState = 0
+        tsNeedsLogin = 0
+        tsAvailable = 0
+        if bin != "" {
+            tsAvailable = 1
+            tsRefreshStatus()
+            tsPollTimer = glib.TimeoutAddSecondsFull(0,
+                5,
+                fn() bool {
+                    tsRefreshStatus()
+                    true
+                }
+            )
+        }
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddVpnProvider(prov)
+    }
+}
+
+extern c fn tsDeactivate(
+    instance *void
+) void as singularity_plugin_ts_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop tears down timer and objects.
+    unsafe {
+        if tsPollTimer != 0 {
+            discard glib.SourceRemove(tsPollTimer)
+            tsPollTimer = 0
+        }
+        if tsProviderAddr != 0 {
+            const pPtr = pointerFromAddress<*void>(tsProviderAddr)
+            if tsContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(tsContextAddr),
+                    false
+                )
+                ctx.RemoveVpnProvider(pPtr)
+            }
+            gobject.Unref(pPtr)
+            tsProviderAddr = 0
+        }
+        if tsConnAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(tsConnAddr))
+            tsConnAddr = 0
+        }
+        if tsNameAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(tsNameAddr))
+            tsNameAddr = 0
+        }
+        if tsContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(tsContextAddr))
+            tsContextAddr = 0
+        }
+    }
+}
+
+extern c fn tsSettingsWidget(
+    instance *void
+) *void as singularity_plugin_ts_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        "Adds your Tailscale connection to the Network settings, with " +
+        "connect and disconnect controls. Requires the tailscale CLI and a " +
+        "running tailscaled daemon."
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn tsIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ts_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = tsActivate
+    const deact extern c fn(*void) void = tsDeactivate
+    const settings extern c fn(*void) *void = tsSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = tsIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "TailscalePlugin",
+        pointerAddress(init)
+    )
+}

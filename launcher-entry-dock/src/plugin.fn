@@ -1,0 +1,408 @@
+package singularity.plugin.launcher_entry_dock
+
+import sinty
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.text
+import texts
+
+export c var leContextAddr usize as singularity_plugin_le_ctx = 0
+export c var leExtAddr usize as singularity_plugin_le_ext = 0
+export c var leSubUpdate u32 as singularity_plugin_le_sub_upd = 0
+export c var leSubNames u32 as singularity_plugin_le_sub_names = 0
+export c var leStoreAddr usize as singularity_plugin_le_store = 0
+
+// Extracts normalized lowercase app ID from an application:// URI.
+fn AppIdFromUri(uri String) String {
+    var s = uri + ""
+    if text.StartsWith(s, "application://") {
+        s = texts.Slice(s, 14, text.ByteLen(s))
+    }
+    if text.EndsWith(s, ".desktop") {
+        s = texts.Slice(s, 0, text.ByteLen(s) - 8)
+    }
+    glib.Utf8Strdown(s, -1)
+}
+
+fn leReadStore() String {
+    // SAFETY: leStoreAddr holds a g_strdup'd line table or 0 on main loop.
+    unsafe {
+        if leStoreAddr == 0 return ""
+        return glib.TextFromPointer(pointerFromAddress<*const u8>(leStoreAddr))
+    }
+}
+
+fn leWriteStore(data String) void {
+    // SAFETY: single-threaded SIT main loop replaces buffer and notifies dock.
+    unsafe {
+        if leStoreAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(leStoreAddr))
+        }
+        leStoreAddr = pointerAddress(plugins.DupCText(data))
+        if leExtAddr != 0 {
+            plugins.EmitStringSignal(
+                pointerFromAddress<*void>(leExtAddr),
+                "changed",
+                ""
+            )
+        }
+    }
+}
+
+fn leFindEntry(appId String) String {
+    const key = texts.Replace(glib.Utf8Strdown(appId, -1), ".desktop", "")
+    if key == "" return ""
+    const lines = texts.Split(leReadStore(), 10)
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        const p1 = texts.Cut(line, "\t")
+        if p1.Found && p1.Before == key return line + ""
+    }
+    ""
+}
+
+fn leBoolFlag(value bool) String {
+    if value return "1"
+    "0"
+}
+
+fn leUpdateEntry(
+    uri String,
+    sender String,
+    count i64,
+    countVis bool,
+    progMilli i32,
+    progVis bool,
+    urgent bool
+) void {
+    const key = AppIdFromUri(uri)
+    if key == "" return
+    const visible = countVis || progVis || urgent
+    const lines = texts.Split(leReadStore(), 10)
+    var out = ""
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        const p1 = texts.Cut(line, "\t")
+        if p1.Found && p1.Before == key continue
+        out += line + "\n"
+    }
+    if visible {
+        out += key + "\t" + format.I64(count) + "\t" + leBoolFlag(countVis) +
+            "\t" + format.I32(progMilli) + "\t" + leBoolFlag(progVis) + "\t" +
+            leBoolFlag(urgent) + "\t" + sender + "\n"
+    }
+    leWriteStore(out)
+}
+
+fn leDropSender(sender String) void {
+    if sender == "" return
+    const lines = texts.Split(leReadStore(), 10)
+    var out = ""
+    var changed = false
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        if text.EndsWith(line, "\t" + sender) {
+            changed = true
+            continue
+        }
+        out += line + "\n"
+    }
+    if changed {
+        leWriteStore(out)
+    }
+}
+
+fn leOnUpdate(sender String, args sinty.Variant) void {
+    if args.Len() < 2 return
+    const uri = args.At(0).Text()
+    const props = args.At(1)
+    var count i64 = 0
+    match props.Lookup("count") {
+        Some(v): {
+            if v.Is("x") {
+                count = v.Int64()
+            }
+            if v.Is("i") {
+                count = i64.From(v.Int32())
+            }
+        }
+        None: {}
+    }
+    var countVis = false
+    match props.Lookup("count-visible") {
+        Some(v): {
+            if v.Is("b") {
+                countVis = v.Bool()
+            }
+        }
+        None: {}
+    }
+    var progMilli i32 = 0
+    match props.Lookup("progress") {
+        Some(v): {
+            if v.Is("d") {
+                const scaled = i32.From(v.Double() * 1000.0) else {
+                    progMilli = 0
+                    return
+                }
+                progMilli = scaled
+            }
+        }
+        None: {}
+    }
+    var progVis = false
+    match props.Lookup("progress-visible") {
+        Some(v): {
+            if v.Is("b") {
+                progVis = v.Bool()
+            }
+        }
+        None: {}
+    }
+    var urgent = false
+    match props.Lookup("urgent") {
+        Some(v): {
+            if v.Is("b") {
+                urgent = v.Bool()
+            }
+        }
+        None: {}
+    }
+    leUpdateEntry(uri, sender, count, countVis, progMilli, progVis, urgent)
+}
+
+extern c fn leMatches(
+    instance *void,
+    appId *const u8
+) i32 as singularity_plugin_le_matches {
+    discard instance
+    var id = ""
+    // SAFETY: appId is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(appId) {
+            id = glib.TextFromPointer(appId)
+        }
+    }
+    if leFindEntry(id) != "" return 1
+    0
+}
+
+extern c fn leIconOverride(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_le_icon {
+    discard instance
+    discard appId
+    // SAFETY: null keeps the default dock icon.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn leSuffixWidget(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_le_suffix {
+    discard instance
+    discard appId
+    // SAFETY: LauncherEntry renders as an icon overlay badge/progress bar.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn leIconOverlay(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_le_overlay {
+    discard instance
+    var id = ""
+    // SAFETY: appId is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(appId) {
+            id = glib.TextFromPointer(appId)
+        }
+    }
+    const line = leFindEntry(id)
+    if line == "" {
+        // SAFETY: null means no overlay for apps without active badges.
+        unsafe {
+            return null<*void>()
+        }
+    }
+    const p1 = texts.Cut(line, "\t")
+    const p2 = texts.Cut(p1.After, "\t")
+    const p3 = texts.Cut(p2.After, "\t")
+    const p4 = texts.Cut(p3.After, "\t")
+    const p5 = texts.Cut(p4.After, "\t")
+    const p6 = texts.Cut(p5.After, "\t")
+    const box = sit.NewBox(.Vertical, 2)
+    box.SetHalign(.End)
+    box.SetValign(.Start)
+    if p3.Before == "1" {
+        const badge = sit.NewLabel(p2.Before)
+        badge.AddCssClass("dock-launcher-badge")
+        box.Append(badge)
+    }
+    if p5.Before == "1" {
+        const bar = sit.NewProgressBar()
+        bar.AddCssClass("dock-launcher-progress")
+        box.Append(bar)
+    }
+    if p6.Before == "1" {
+        box.AddCssClass("dock-launcher-urgent")
+    }
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn leExtIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_le_ext_iface_init {
+    discard data
+    const m extern c fn(*void, *const u8) i32 = leMatches
+    const io extern c fn(*void, *const u8) *void = leIconOverride
+    const sw extern c fn(*void, *const u8) *void = leSuffixWidget
+    const ov extern c fn(*void, *const u8) *void = leIconOverlay
+    gobject.SetSlot(table, 0, pointerAddress(m))
+    gobject.SetSlot(table, 1, pointerAddress(io))
+    gobject.SetSlot(table, 2, pointerAddress(sw))
+    gobject.SetSlot(table, 3, pointerAddress(ov))
+}
+
+extern c fn leActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_le_activate {
+    discard instance
+    if isNull(context) return
+    const eInit extern c fn(*void, *void) void = leExtIfaceInit
+    const ext = plugins.NewInterfaceObject(
+        "LauncherEntryDockExtension",
+        plugins.DockItemExtensionType(),
+        pointerAddress(eInit)
+    )
+    // SAFETY: single-threaded SIT main loop owns extension and DBus watches.
+    unsafe {
+        leContextAddr = pointerAddress(gobject.Own(context, false))
+        leExtAddr = pointerAddress(ext)
+        match sinty.SessionBus() {
+            Some(bus): {
+                leSubUpdate = bus.Subscribe(
+                    "",
+                    "com.canonical.Unity.LauncherEntry",
+                    "Update",
+                    "",
+                    "",
+                    fn(sender String, args sinty.Variant) void {
+                        leOnUpdate(sender, args)
+                    }
+                )
+                leSubNames = bus.Subscribe(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    "",
+                    fn(sender String, args sinty.Variant) void {
+                        discard sender
+                        if args.Len() >= 3 && args.At(2).Text() == "" {
+                            leDropSender(args.At(0).Text())
+                        }
+                    }
+                )
+            }
+            None: {}
+        }
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddDockItemExtension(ext)
+    }
+}
+
+extern c fn leDeactivate(
+    instance *void
+) void as singularity_plugin_le_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop tears down watches and handles.
+    unsafe {
+        match sinty.SessionBus() {
+            Some(bus): {
+                if leSubUpdate != 0 {
+                    bus.Unsubscribe(leSubUpdate)
+                    leSubUpdate = 0
+                }
+                if leSubNames != 0 {
+                    bus.Unsubscribe(leSubNames)
+                    leSubNames = 0
+                }
+            }
+            None: {}
+        }
+        if leExtAddr != 0 {
+            const ePtr = pointerFromAddress<*void>(leExtAddr)
+            if leContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(leContextAddr),
+                    false
+                )
+                ctx.RemoveDockItemExtension(ePtr)
+            }
+            gobject.Unref(ePtr)
+            leExtAddr = 0
+        }
+        if leStoreAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(leStoreAddr))
+            leStoreAddr = 0
+        }
+        if leContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(leContextAddr))
+            leContextAddr = 0
+        }
+    }
+}
+
+extern c fn leSettingsWidget(
+    instance *void
+) *void as singularity_plugin_le_settings {
+    discard instance
+    // SAFETY: null means no settings widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn leIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_le_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = leActivate
+    const deact extern c fn(*void) void = leDeactivate
+    const settings extern c fn(*void) *void = leSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = leIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "LauncherEntryDockPlugin",
+        pointerAddress(init)
+    )
+}

@@ -1,0 +1,287 @@
+package singularity.plugin.wallpapers_ocs
+
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.process
+import texts
+
+export c var woContextAddr usize as singularity_plugin_wo_ctx = 0
+export c var woProviderAddr usize as singularity_plugin_wo_prov = 0
+
+fn woHelper(args [String]) String {
+    const out = process.Run(
+        "singularity-wallpaper-ocs",
+        args,
+        [],
+        process.DefaultOptions()
+    ) else {
+        return ""
+    }
+    if out.ExitCode != 0 return ""
+    const textOut = out.Stdout.Text() else {
+        return ""
+    }
+    textOut
+}
+
+extern c fn woChoices(
+    instance *void,
+    index *const u8,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wo_choices {
+    discard index
+    discard woHelper(["index"])
+    // SAFETY: completes GTask after invoking the OCS index helper.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn woFinishPtr(
+    instance *void,
+    res *void,
+    error **void
+) *void as singularity_plugin_wo_finish_ptr {
+    discard instance
+    plugins.TaskPropagatePointer(res, error)
+}
+
+extern c fn woBrowse(
+    instance *void,
+    category *const u8,
+    query *const u8,
+    page i32,
+    refresh i32,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wo_browse {
+    discard query
+    discard page
+    var catText = ""
+    // SAFETY: category is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(category) {
+            catText = glib.TextFromPointer(category)
+        }
+    }
+    const cut = texts.Cut(catText, ":")
+    if cut.Found {
+        const prov = cut.Before + ""
+        const cat = cut.After + ""
+        if refresh != 0 {
+            discard woHelper([
+                    "browse",
+                    prov,
+                    cat,
+                    "--pages",
+                    "1",
+                    "--page-size",
+                    "100",
+                    "--refresh"
+                ])
+        } else {
+            discard woHelper([
+                    "browse",
+                    prov,
+                    cat,
+                    "--pages",
+                    "1",
+                    "--page-size",
+                    "100"
+                ])
+        }
+    }
+    // SAFETY: completes GTask after invoking the OCS browse helper.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn woImportItem(
+    instance *void,
+    item *void,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wo_import {
+    discard item
+    // SAFETY: completes GTask for import_item.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn woGetId(instance *void) *const u8 as singularity_plugin_wo_id {
+    discard instance
+    // SAFETY: static C string literal lives for module lifetime.
+    unsafe {
+        return cString("ocs")
+    }
+}
+
+extern c fn woGetDisplayName(
+    instance *void
+) *u8 as singularity_plugin_wo_display_name {
+    discard instance
+    plugins.DupCText(i18n.Tr("OCS Network"))
+}
+
+extern c fn woRequiresCredentials(
+    instance *void
+) i32 as singularity_plugin_wo_creds {
+    discard instance
+    0
+}
+
+extern c fn woSupportsSearch(
+    instance *void
+) i32 as singularity_plugin_wo_search {
+    discard instance
+    0
+}
+
+extern c fn woProvIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wo_prov_iface_init {
+    discard data
+    const ch extern c fn(*void, *const u8, *void, *void, *void) void = woChoices
+    const fin extern c fn(*void, *void, **void) *void = woFinishPtr
+    const br extern c fn(
+        *void,
+        *const u8,
+        *const u8,
+        i32,
+        i32,
+        *void,
+        *void,
+        *void
+    ) void = woBrowse
+    const imp extern c fn(*void, *void, *void, *void, *void) void = woImportItem
+    const gid extern c fn(*void) *const u8 = woGetId
+    const gdn extern c fn(*void) *u8 = woGetDisplayName
+    const grc extern c fn(*void) i32 = woRequiresCredentials
+    const gss extern c fn(*void) i32 = woSupportsSearch
+    gobject.SetSlot(table, 0, pointerAddress(ch))
+    gobject.SetSlot(table, 1, pointerAddress(fin))
+    gobject.SetSlot(table, 2, pointerAddress(br))
+    gobject.SetSlot(table, 3, pointerAddress(fin))
+    gobject.SetSlot(table, 4, pointerAddress(imp))
+    gobject.SetSlot(table, 5, pointerAddress(fin))
+    gobject.SetSlot(table, 6, pointerAddress(gid))
+    gobject.SetSlot(table, 7, pointerAddress(gdn))
+    gobject.SetSlot(table, 8, pointerAddress(grc))
+    gobject.SetSlot(table, 9, pointerAddress(gss))
+}
+
+extern c fn woActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_wo_activate {
+    discard instance
+    if isNull(context) return
+    const pInit extern c fn(*void, *void) void = woProvIfaceInit
+    const prov = plugins.NewInterfaceObject(
+        "WallpapersOcsProvider",
+        plugins.WallpaperProviderType(),
+        pointerAddress(pInit)
+    )
+    // SAFETY: single-threaded SIT main loop owns provider and context.
+    unsafe {
+        woContextAddr = pointerAddress(gobject.Own(context, false))
+        woProviderAddr = pointerAddress(prov)
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddWallpaperProvider(prov)
+    }
+}
+
+extern c fn woDeactivate(
+    instance *void
+) void as singularity_plugin_wo_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop removes provider and unrefs.
+    unsafe {
+        if woProviderAddr != 0 {
+            const pPtr = pointerFromAddress<*void>(woProviderAddr)
+            if woContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(woContextAddr),
+                    false
+                )
+                ctx.RemoveWallpaperProvider(pPtr)
+            }
+            gobject.Unref(pPtr)
+            woProviderAddr = 0
+        }
+        if woContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(woContextAddr))
+            woContextAddr = 0
+        }
+    }
+}
+
+extern c fn woSettingsWidget(
+    instance *void
+) *void as singularity_plugin_wo_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        i18n.Tr(
+            "Adds OCS network wallpapers (pling.com, opendesktop.org, " +
+            "kde-look.org) to the wallpaper browser. Requires the " +
+            "singularity-wallpaper-ocs helper."
+        )
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn woIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wo_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = woActivate
+    const deact extern c fn(*void) void = woDeactivate
+    const settings extern c fn(*void) *void = woSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = woIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WallpapersOcsPlugin",
+        pointerAddress(init)
+    )
+}

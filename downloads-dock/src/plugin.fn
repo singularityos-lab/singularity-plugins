@@ -1,0 +1,380 @@
+package singularity.plugin.downloads_dock
+
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.fs
+import std.text
+import texts
+import xdg
+
+extern c fn nativeDlLaunchUri(
+    uri *const u8,
+    ctx *void,
+    err **void
+) i32 as g_app_info_launch_default_for_uri
+
+export c var dlContextAddr usize as singularity_plugin_dl_ctx = 0
+export c var dlExtAddr usize as singularity_plugin_dl_ext = 0
+export c var dlTimer u32 as singularity_plugin_dl_timer = 0
+export c var dlSigAddr usize as singularity_plugin_dl_sig = 0
+
+fn downloadsPath() String {
+    xdg.Home() + "/Downloads"
+}
+
+fn kindForApp(appId String) String {
+    const id = texts.Replace(glib.Utf8Strdown(appId, -1), ".desktop", "")
+    const isChromium = text.Contains(id, "chrome") ||
+        text.Contains(id, "chromium") || text.Contains(id, "brave") ||
+        text.Contains(id, "edge") || text.Contains(id, "vivaldi") ||
+        text.Contains(id, "opera") || text.Contains(id, "singularity-browser")
+    if isChromium return "crdownload"
+    const isGecko = text.Contains(id, "firefox") ||
+        text.Contains(id, "librewolf") || text.Contains(id, "waterfox")
+    if isGecko return "part"
+    ""
+}
+
+fn stripDownloadSuffix(name String, kind String) String {
+    if kind == "crdownload" && text.EndsWith(name, ".crdownload") {
+        return texts.Slice(name, 0, text.ByteLen(name) - 11)
+    }
+    if kind == "part" && text.EndsWith(name, ".part") {
+        return texts.Slice(name, 0, text.ByteLen(name) - 5)
+    }
+    name + ""
+}
+
+fn formatDownloadSize(size u64) String {
+    const gb u64 = 1073741824
+    const mb u64 = 1048576
+    const kb u64 = 1024
+    if size >= gb {
+        const w = size / gb
+        const t = ((size % gb) * 10) / gb
+        return format.U64(w) + "." + format.U64(t) + " GB"
+    }
+    if size >= mb {
+        const w = size / mb
+        const t = ((size % mb) * 10) / mb
+        return format.U64(w) + "." + format.U64(t) + " MB"
+    }
+    if size >= kb {
+        const w = size / kb
+        const t = ((size % kb) * 10) / kb
+        return format.U64(w) + "." + format.U64(t) + " KB"
+    }
+    format.U64(size) + " B"
+}
+
+fn scanDownloads(wantedKind String) texts.List {
+    var items = texts.NewList()
+    const dir = downloadsPath()
+    var reader = match fs.OpenDir(dir) {
+        Ok(opened): opened
+        Err(_): { return items }
+    }
+    while true {
+        const next = reader.Next() else {
+            break
+        }
+        const name = match next {
+            Some(found): found
+            None: { break }
+        }
+        var kind = ""
+        if text.EndsWith(name, ".crdownload") {
+            kind = "crdownload"
+        } else {
+            if text.EndsWith(name, ".part") {
+                kind = "part"
+            }
+        }
+        if kind == "" continue
+        if wantedKind != "" && kind != wantedKind continue
+        const full = dir + "/" + name
+        const size = fs.Size(full) else {
+            continue
+        }
+        items.Append(
+            kind + "\t" + stripDownloadSuffix(name, kind) + "\t" +
+            format.U64(size)
+        )
+    }
+    // The listing is already read; a failed close loses nothing.
+    discard reader.Close()
+    items
+}
+
+fn pollDownloads() void {
+    const items = scanDownloads("")
+    const sig = texts.Join(items, "\n")
+    var prev = ""
+    // SAFETY: dlSigAddr holds a g_strdup'd string or 0 on the main loop.
+    unsafe {
+        if dlSigAddr != 0 {
+            prev = glib.TextFromPointer(
+                pointerFromAddress<*const u8>(dlSigAddr)
+            )
+        }
+        if prev != sig {
+            if dlSigAddr != 0 {
+                plugins.FreeMemory(pointerFromAddress<*void>(dlSigAddr))
+            }
+            dlSigAddr = pointerAddress(plugins.DupCText(sig))
+            if dlExtAddr != 0 {
+                plugins.EmitStringSignal(
+                    pointerFromAddress<*void>(dlExtAddr),
+                    "changed",
+                    ""
+                )
+            }
+        }
+    }
+}
+
+extern c fn dlMatches(
+    instance *void,
+    appId *const u8
+) i32 as singularity_plugin_dl_matches {
+    discard instance
+    var id = ""
+    // SAFETY: appId is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(appId) {
+            id = glib.TextFromPointer(appId)
+        }
+    }
+    const kind = kindForApp(id)
+    if kind == "" return 0
+    if scanDownloads(kind).Len() > 0 return 1
+    0
+}
+
+extern c fn dlIconOverride(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_dl_icon {
+    discard instance
+    discard appId
+    // SAFETY: null keeps the default dock icon.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+fn parseUint64(value String) u64 {
+    var total u64 = 0
+    var i u64 = 0
+    const length = text.ByteLen(value)
+    while i < length {
+        const b = texts.ByteAt(value, i)
+        if b < 48 || b > 57 break
+        total = total * 10 + u64.From(b - 48)
+        i += 1
+    }
+    total
+}
+
+extern c fn dlSuffixWidget(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_dl_suffix {
+    discard instance
+    var id = ""
+    // SAFETY: appId is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(appId) {
+            id = glib.TextFromPointer(appId)
+        }
+    }
+    const kind = kindForApp(id)
+    if kind == "" {
+        // SAFETY: null means no suffix widget for non-browser apps.
+        unsafe {
+            return null<*void>()
+        }
+    }
+    const items = scanDownloads(kind)
+    const box = sit.NewBox(.Horizontal, 4)
+    box.SetValign(.Center)
+    const dirUri = "file://" + downloadsPath()
+    var count = 0
+    var index = 0
+    while index < items.Len() {
+        const row = items.At(index)
+        index += 1
+        count += 1
+        if count > 3 continue
+        const first = texts.Cut(row, "\t")
+        const second = texts.Cut(first.After, "\t")
+        const sizeText = formatDownloadSize(parseUint64(second.After))
+        const btn = sit.NewButton()
+        btn.SetHasFrame(false)
+        btn.AddCssClass("dock-suffix-bubble")
+        const inner = sit.NewBox(.Horizontal, 4)
+        inner.SetValign(.Center)
+        const icon = sit.NewImageFromIconName("folder-download-symbolic")
+        icon.SetPixelSize(16)
+        inner.Append(icon)
+        const lbl = sit.NewLabel(sizeText)
+        lbl.AddCssClass("dock-suffix-label")
+        inner.Append(lbl)
+        btn.SetChild(inner)
+        btn.SetTooltipText(second.Before + " - " + sizeText)
+        const uri = dirUri + ""
+        discard btn.ConnectClicked(
+            fn() void capture($uri) {
+                const cUri = glib.NewCText(uri)
+                // SAFETY: GLib opens URI with null launch context and error.
+                unsafe {
+                    discard nativeDlLaunchUri(
+                        cUri.Pointer(),
+                        null<*void>(),
+                        null<**void>()
+                    )
+                }
+            }
+        )
+        box.Append(btn)
+    }
+    if items.Len() > 3 {
+        const more = sit.NewLabel("+" + format.I32(items.Len() - 3))
+        more.AddCssClass("dock-suffix-badge")
+        box.Append(more)
+    }
+    gobject.Own(box.Pointer(), false)
+}
+
+fn nullPointer() *void {
+    // SAFETY: returns a null pointer for nullable launch context.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn dlIconOverlay(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_dl_overlay {
+    discard instance
+    discard appId
+    // SAFETY: null means no icon overlay widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn dlExtIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_dl_ext_iface_init {
+    discard data
+    const m extern c fn(*void, *const u8) i32 = dlMatches
+    const io extern c fn(*void, *const u8) *void = dlIconOverride
+    const sw extern c fn(*void, *const u8) *void = dlSuffixWidget
+    const ov extern c fn(*void, *const u8) *void = dlIconOverlay
+    gobject.SetSlot(table, 0, pointerAddress(m))
+    gobject.SetSlot(table, 1, pointerAddress(io))
+    gobject.SetSlot(table, 2, pointerAddress(sw))
+    gobject.SetSlot(table, 3, pointerAddress(ov))
+}
+
+extern c fn dlActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_dl_activate {
+    discard instance
+    if isNull(context) return
+    const eInit extern c fn(*void, *void) void = dlExtIfaceInit
+    const ext = plugins.NewInterfaceObject(
+        "DownloadsDockExtension",
+        plugins.DockItemExtensionType(),
+        pointerAddress(eInit)
+    )
+    // SAFETY: single-threaded SIT main loop owns extension and poll timer.
+    unsafe {
+        dlContextAddr = pointerAddress(gobject.Own(context, false))
+        dlExtAddr = pointerAddress(ext)
+        pollDownloads()
+        dlTimer = glib.TimeoutAddSecondsFull(0,
+            2,
+            fn() bool {
+                pollDownloads()
+                true
+            }
+        )
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddDockItemExtension(ext)
+    }
+}
+
+extern c fn dlDeactivate(
+    instance *void
+) void as singularity_plugin_dl_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop stops timer and unrefs handles.
+    unsafe {
+        if dlTimer != 0 {
+            discard glib.SourceRemove(dlTimer)
+            dlTimer = 0
+        }
+        if dlExtAddr != 0 {
+            const ePtr = pointerFromAddress<*void>(dlExtAddr)
+            if dlContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(dlContextAddr),
+                    false
+                )
+                ctx.RemoveDockItemExtension(ePtr)
+            }
+            gobject.Unref(ePtr)
+            dlExtAddr = 0
+        }
+        if dlSigAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(dlSigAddr))
+            dlSigAddr = 0
+        }
+        if dlContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(dlContextAddr))
+            dlContextAddr = 0
+        }
+    }
+}
+
+extern c fn dlSettingsWidget(
+    instance *void
+) *void as singularity_plugin_dl_settings {
+    discard instance
+    // SAFETY: null means no settings widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn dlIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_dl_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = dlActivate
+    const deact extern c fn(*void) void = dlDeactivate
+    const settings extern c fn(*void) *void = dlSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = dlIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "DownloadsDockPlugin",
+        pointerAddress(init)
+    )
+}

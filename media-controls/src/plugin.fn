@@ -1,0 +1,424 @@
+package singularity.plugin.media_controls
+
+import sinty
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.text
+
+export c var mcContextAddr usize as singularity_plugin_mc_ctx = 0
+export c var mcBoxAddr usize as singularity_plugin_mc_box = 0
+export c var mcCoverAddr usize as singularity_plugin_mc_cover = 0
+export c var mcTrackAddr usize as singularity_plugin_mc_track = 0
+export c var mcPlayAddr usize as singularity_plugin_mc_play = 0
+export c var mcPlayerAddr usize as singularity_plugin_mc_player = 0
+export c var mcPlaying i32 as singularity_plugin_mc_playing = 0
+export c var mcSubProps u32 as singularity_plugin_mc_sub_props = 0
+export c var mcSubNames u32 as singularity_plugin_mc_sub_names = 0
+
+fn mcActivePlayer() String {
+    // SAFETY: mcPlayerAddr holds a g_strdup'd string or 0 on the main loop.
+    unsafe {
+        if mcPlayerAddr == 0 return ""
+        return glib.TextFromPointer(pointerFromAddress<*const u8>(mcPlayerAddr))
+    }
+}
+
+fn mcSetActivePlayer(name String) void {
+    // SAFETY: replaces g_strdup buffer under single-threaded SIT main loop.
+    unsafe {
+        if mcPlayerAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(mcPlayerAddr))
+            mcPlayerAddr = 0
+        }
+        if name != "" {
+            mcPlayerAddr = pointerAddress(plugins.DupCText(name))
+        }
+    }
+}
+
+fn mcPlayerAction(method String) void {
+    const player = mcActivePlayer()
+    if player == "" return
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.CallWith(
+        player,
+        "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.Player",
+        method,
+        sinty.VariantTuple0(),
+        0,
+        2000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        }
+    )
+}
+
+fn mcPlayIcon(playing bool) String {
+    if playing return "media-playback-pause-symbolic"
+    "media-playback-start-symbolic"
+}
+
+fn mcTrackText(title String, artist String) String {
+    if artist == "" return title + ""
+    artist + " - " + title
+}
+
+fn mcShowCover(img sit.Image, artUrl String) void {
+    var path = ""
+    if text.StartsWith(artUrl, "file://") {
+        path = sinty.PathFromUri(artUrl)
+    }
+    if path == "" {
+        img.SetFromIconName("audio-x-generic-symbolic")
+    }
+    if path != "" {
+        img.SetFromFile(path)
+    }
+    img.SetPixelSize(20)
+}
+
+fn mcShowPlaying(playing bool) void {
+    // SAFETY: single-threaded SIT main loop owns widgets and playback flag.
+    unsafe {
+        mcPlaying = 1 if playing else 0
+        if mcPlayAddr == 0 return
+        const btn = sit.ButtonFrom(
+            pointerFromAddress<*void>(mcPlayAddr),
+            false
+        )
+        btn.SetIconName(mcPlayIcon(playing))
+    }
+}
+
+fn mcUpdateUi(playing bool, title String, artist String, artUrl String) void {
+    mcShowPlaying(playing)
+    // SAFETY: single-threaded SIT main loop owns the widgets.
+    unsafe {
+        if mcBoxAddr == 0 return
+        const box = sit.BoxFrom(pointerFromAddress<*void>(mcBoxAddr), false)
+        if title == "" {
+            box.SetVisible(false)
+            return
+        }
+        if mcTrackAddr != 0 {
+            const lbl = sit.LabelFrom(
+                pointerFromAddress<*void>(mcTrackAddr),
+                false
+            )
+            lbl.SetLabel(mcTrackText(title, artist))
+        }
+        if mcCoverAddr != 0 {
+            const img = sit.ImageFrom(
+                pointerFromAddress<*void>(mcCoverAddr),
+                false
+            )
+            mcShowCover(img, artUrl)
+        }
+        box.SetVisible(true)
+    }
+}
+
+fn mcFetchMetadata(player String) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.CallWith(
+        player,
+        "/org/mpris/MediaPlayer2",
+        "org.freedesktop.DBus.Properties",
+        "GetAll",
+        sinty.VariantTuple1(sinty.VariantText("org.mpris.MediaPlayer2.Player")),
+        0,
+        2000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard problem
+            match reply {
+                Some(found): {
+                    if found.Len() == 0 {
+                        mcUpdateUi(false, "", "", "")
+                        return
+                    }
+                    const props = found.At(0)
+                    const status = props.LookupText("PlaybackStatus", "Stopped")
+                    var title = ""
+                    var artist = ""
+                    var artUrl = ""
+                    match props.Lookup("Metadata") {
+                        Some(meta): {
+                            title = meta.LookupText("xesam:title", "")
+                            artUrl = meta.LookupText("mpris:artUrl", "")
+                            match meta.Lookup("xesam:artist") {
+                                Some(artists): {
+                                    const names = artists.Strings()
+                                    if names.Len() > 0 {
+                                        artist = names.At(0) + ""
+                                    }
+                                }
+                                None: {}
+                            }
+                        }
+                        None: {}
+                    }
+                    mcUpdateUi(status == "Playing", title, artist, artUrl)
+                }
+                None: mcUpdateUi(false, "", "", "")
+            }
+        }
+    )
+}
+
+fn mcRefreshPlayers() void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.CallWith(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "ListNames",
+        sinty.VariantTuple0(),
+        0,
+        2000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard problem
+            match reply {
+                Some(found): {
+                    if found.Len() == 0 return
+                    const names = found.At(0).Strings()
+                    const current = mcActivePlayer()
+                    var picked = ""
+                    var index = 0
+                    while index < names.Len() {
+                        const name = names.At(index)
+                        index += 1
+                        if !text.StartsWith(name, "org.mpris.MediaPlayer2.") {
+                            continue
+                        }
+                        if name == current {
+                            picked = current + ""
+                            break
+                        }
+                        if picked == "" {
+                            picked = name + ""
+                        }
+                    }
+                    mcSetActivePlayer(picked)
+                    if picked == "" {
+                        mcUpdateUi(false, "", "", "")
+                        return
+                    }
+                    mcFetchMetadata(picked)
+                }
+                None: {
+                    mcSetActivePlayer("")
+                    mcUpdateUi(false, "", "", "")
+                }
+            }
+        }
+    )
+}
+
+extern c fn mcActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_mc_activate {
+    discard instance
+    if isNull(context) return
+    const container = sit.NewBox(.Horizontal, 4)
+    container.AddCssClass("media-controls")
+    container.SetValign(.Center)
+    const prevBtn = sit.NewButtonFromIconName("media-skip-backward-symbolic")
+    prevBtn.AddCssClass("flat")
+    prevBtn.AddCssClass("panel-button")
+    prevBtn.SetTooltipText("Previous")
+    discard prevBtn.ConnectClicked(
+        fn() void {
+            mcPlayerAction("Previous")
+        }
+    )
+    container.Append(prevBtn)
+    const playBtn = sit.NewButtonFromIconName("media-playback-start-symbolic")
+    playBtn.AddCssClass("flat")
+    playBtn.AddCssClass("panel-button")
+    playBtn.SetTooltipText("Play/Pause")
+    discard playBtn.ConnectClicked(
+        fn() void {
+            mcPlayerAction("PlayPause")
+        }
+    )
+    container.Append(playBtn)
+    const nextBtn = sit.NewButtonFromIconName("media-skip-forward-symbolic")
+    nextBtn.AddCssClass("flat")
+    nextBtn.AddCssClass("panel-button")
+    nextBtn.SetTooltipText("Next")
+    discard nextBtn.ConnectClicked(
+        fn() void {
+            mcPlayerAction("Next")
+        }
+    )
+    container.Append(nextBtn)
+    const cover = sit.NewImage()
+    cover.SetPixelSize(20)
+    cover.AddCssClass("media-cover")
+    container.Append(cover)
+    const track = sit.NewLabel("")
+    track.AddCssClass("caption")
+    track.SetEllipsize(.End)
+    track.SetMaxWidthChars(30)
+    track.SetHalign(.Start)
+    container.Append(track)
+    container.SetVisible(false)
+    // SAFETY: single-threaded SIT main loop owns widgets and DBus watches.
+    unsafe {
+        mcContextAddr = pointerAddress(gobject.Own(context, false))
+        mcBoxAddr = pointerAddress(gobject.Own(container.Pointer(), false))
+        mcCoverAddr = pointerAddress(gobject.Own(cover.Pointer(), false))
+        mcTrackAddr = pointerAddress(gobject.Own(track.Pointer(), false))
+        mcPlayAddr = pointerAddress(gobject.Own(playBtn.Pointer(), false))
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddPanelWidget(
+            pointerFromAddress<*void>(mcBoxAddr),
+            sit.AlignValue(.End)
+        )
+        match sinty.SessionBus() {
+            Some(bus): {
+                mcSubProps = bus.Subscribe(
+                    "",
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    "/org/mpris/MediaPlayer2",
+                    "",
+                    fn(sender String, args sinty.Variant) void {
+                        discard sender
+                        discard args
+                        mcRefreshPlayers()
+                    }
+                )
+                mcSubNames = bus.Subscribe(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    "",
+                    fn(sender String, args sinty.Variant) void {
+                        discard sender
+                        if args.Len() > 0 && text.StartsWith(
+                            args.At(0).Text(),
+                            "org.mpris.MediaPlayer2."
+                        ) {
+                            mcRefreshPlayers()
+                        }
+                    }
+                )
+                mcRefreshPlayers()
+            }
+            None: {}
+        }
+    }
+}
+
+extern c fn mcDeactivate(
+    instance *void
+) void as singularity_plugin_mc_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop unsubscribes and unrefs handles.
+    unsafe {
+        match sinty.SessionBus() {
+            Some(bus): {
+                if mcSubProps != 0 {
+                    bus.Unsubscribe(mcSubProps)
+                    mcSubProps = 0
+                }
+                if mcSubNames != 0 {
+                    bus.Unsubscribe(mcSubNames)
+                    mcSubNames = 0
+                }
+            }
+            None: {}
+        }
+        if mcBoxAddr != 0 {
+            const boxPtr = pointerFromAddress<*void>(mcBoxAddr)
+            if mcContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(mcContextAddr),
+                    false
+                )
+                ctx.RemovePanelWidget(boxPtr)
+            }
+            gobject.Unref(boxPtr)
+            mcBoxAddr = 0
+        }
+        if mcCoverAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(mcCoverAddr))
+            mcCoverAddr = 0
+        }
+        if mcTrackAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(mcTrackAddr))
+            mcTrackAddr = 0
+        }
+        if mcPlayAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(mcPlayAddr))
+            mcPlayAddr = 0
+        }
+        mcSetActivePlayer("")
+        if mcContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(mcContextAddr))
+            mcContextAddr = 0
+        }
+    }
+}
+
+extern c fn mcSettingsWidget(
+    instance *void
+) *void as singularity_plugin_mc_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+    const lbl = sit.NewLabel("Shows MPRIS2 media player controls in the panel.")
+    lbl.SetWrap(true)
+    lbl.SetHalign(.Start)
+    box.Append(lbl)
+    const active = mcActivePlayer()
+    if active != "" {
+        const pl = sit.NewLabel("Active: " + active)
+        pl.SetHalign(.Start)
+        box.Append(pl)
+    }
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn mcIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_mc_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = mcActivate
+    const deact extern c fn(*void) void = mcDeactivate
+    const settings extern c fn(*void) *void = mcSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = mcIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "MediaControlsPlugin",
+        pointerAddress(init)
+    )
+}

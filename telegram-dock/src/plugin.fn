@@ -1,0 +1,465 @@
+package singularity.plugin.telegram_dock
+
+import sinty.plugins as plugins
+import sit
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.text
+import texts
+
+export c var tgContextAddr usize as singularity_plugin_tg_ctx = 0
+export c var tgExtAddr usize as singularity_plugin_tg_ext = 0
+export c var tgNotifHandler u64 as singularity_plugin_tg_notif = 0
+export c var tgClosedHandler u64 as singularity_plugin_tg_closed = 0
+export c var tgChatsAddr usize as singularity_plugin_tg_chats = 0
+
+fn tgMaxChatsPerApp() i32 {
+    5
+}
+
+fn tgReadChats() String {
+    // SAFETY: tgChatsAddr holds a g_strdup'd TSV list or 0 on the main loop.
+    unsafe {
+        if tgChatsAddr == 0 return ""
+        return glib.TextFromPointer(pointerFromAddress<*const u8>(tgChatsAddr))
+    }
+}
+
+fn tgWriteChats(data String) void {
+    // SAFETY: single-threaded SIT main loop updates state and notifies dock.
+    unsafe {
+        if tgChatsAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(tgChatsAddr))
+        }
+        tgChatsAddr = pointerAddress(plugins.DupCText(data))
+        if tgExtAddr != 0 {
+            plugins.EmitStringSignal(
+                pointerFromAddress<*void>(tgExtAddr),
+                "changed",
+                ""
+            )
+        }
+    }
+}
+
+fn tgNormalize(id String) String {
+    glib.Utf8Strdown(id, -1)
+}
+
+fn tgAppMatches(stored String, appId String) bool {
+    const a = tgNormalize(stored)
+    const b = tgNormalize(appId)
+    if a == b return true
+    const bNoDesktop = texts.Replace(b, ".desktop", "")
+    a == bNoDesktop || text.Contains(bNoDesktop, a) ||
+        text.Contains(a, bNoDesktop)
+}
+
+fn tgParseInt(value String) i32 {
+    var total i32 = 0
+    var i u64 = 0
+    const length = text.ByteLen(value)
+    while i < length {
+        const b = texts.ByteAt(value, i)
+        if b < 48 || b > 57 break
+        const d = i32.From(b - 48) else {
+            break
+        }
+        total = total * 10 + d
+        i += 1
+    }
+    total
+}
+
+// Records an incoming chat notification for a messaging app.
+fn RecordChatMessage(
+    appId String,
+    notifId u32,
+    sender String,
+    body String
+) void {
+    const key = tgNormalize(appId)
+    if key == "" || sender == "" return
+    const safeSender = texts.Replace(
+        texts.Replace(sender, "\t", " "),
+        "\n",
+        " "
+    )
+    const safeBody = texts.Replace(texts.Replace(body, "\t", " "), "\n", " ")
+    const lines = texts.Split(tgReadChats(), 10)
+    var out = ""
+    var unread i32 = 1
+    var appCount i32 = 0
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        const p1 = texts.Cut(line, "\t")
+        const p2 = texts.Cut(p1.After, "\t")
+        const p3 = texts.Cut(p2.After, "\t")
+        const p4 = texts.Cut(p3.After, "\t")
+        if p1.Before == key && p2.Before == safeSender {
+            unread = tgParseInt(p3.Before) + 1
+            continue
+        }
+        if p1.Before == key {
+            appCount += 1
+            if appCount >= tgMaxChatsPerApp() continue
+        }
+        out += line + "\n"
+    }
+    out += key + "\t" + safeSender + "\t" + format.I32(unread) + "\t" +
+        format.U32(notifId) + "\t" + safeBody + "\n"
+    tgWriteChats(out)
+}
+
+// Drops a notification bubble when dismissed by the user or client.
+fn DismissChatNotification(notifId u32, reason u32) void {
+    if reason == 1 return
+    const target = format.U32(notifId)
+    const lines = texts.Split(tgReadChats(), 10)
+    var out = ""
+    var changed = false
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        const p1 = texts.Cut(line, "\t")
+        const p2 = texts.Cut(p1.After, "\t")
+        const p3 = texts.Cut(p2.After, "\t")
+        const p4 = texts.Cut(p3.After, "\t")
+        if p4.Before == target {
+            changed = true
+            continue
+        }
+        out += line + "\n"
+    }
+    if changed {
+        tgWriteChats(out)
+    }
+}
+
+fn tgDismissChat(appKey String, sender String, notifId u32) void {
+    const lines = texts.Split(tgReadChats(), 10)
+    var out = ""
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        const p1 = texts.Cut(line, "\t")
+        const p2 = texts.Cut(p1.After, "\t")
+        if p1.Before == appKey && p2.Before == sender continue
+        out += line + "\n"
+    }
+    tgWriteChats(out)
+    if notifId != 0 {
+        // SAFETY: tgContextAddr stays valid until deactivate.
+        unsafe {
+            if tgContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(tgContextAddr),
+                    false
+                )
+                ctx.DismissNotification(notifId)
+            }
+        }
+    }
+}
+
+fn tgChatsForApp(appId String) texts.List {
+    var result = texts.NewList()
+    const lines = texts.Split(tgReadChats(), 10)
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        i += 1
+        if line == "" continue
+        const p1 = texts.Cut(line, "\t")
+        if p1.Found && tgAppMatches(p1.Before, appId) {
+            result.Append(line + "")
+        }
+    }
+    result
+}
+
+extern c fn tgMatches(
+    instance *void,
+    appId *const u8
+) i32 as singularity_plugin_tg_matches {
+    discard instance
+    var id = ""
+    // SAFETY: appId is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(appId) {
+            id = glib.TextFromPointer(appId)
+        }
+    }
+    if tgChatsForApp(id).Len() > 0 return 1
+    0
+}
+
+extern c fn tgIconOverride(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_tg_icon {
+    discard instance
+    discard appId
+    // SAFETY: null keeps the default dock icon.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn tgSuffixWidget(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_tg_suffix {
+    discard instance
+    var id = ""
+    // SAFETY: appId is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(appId) {
+            id = glib.TextFromPointer(appId)
+        }
+    }
+    const chats = tgChatsForApp(id)
+    if chats.Len() == 0 {
+        // SAFETY: null means no chat bubbles for this app.
+        unsafe {
+            return null<*void>()
+        }
+    }
+    const box = sit.NewBox(.Horizontal, 4)
+    box.SetValign(.Center)
+    box.AddCssClass("dock-messaging-bubbles")
+    var i = 0
+    while i < chats.Len() {
+        const line = chats.At(i)
+        i += 1
+        const p1 = texts.Cut(line, "\t")
+        const p2 = texts.Cut(p1.After, "\t")
+        const p3 = texts.Cut(p2.After, "\t")
+        const p4 = texts.Cut(p3.After, "\t")
+        const appKey = p1.Before + ""
+        const sender = p2.Before + ""
+        const unread = p3.Before + ""
+        const notifId = u32.From(tgParseInt(p4.Before)) else {
+            continue
+        }
+        const btn = sit.NewButton()
+        btn.SetHasFrame(false)
+        btn.AddCssClass("dock-chat-bubble")
+        var labelText = sender + ""
+        if unread != "1" && unread != "0" {
+            labelText = sender + " (" + unread + ")"
+        }
+        const lbl = sit.NewLabel(labelText)
+        lbl.AddCssClass("caption")
+        btn.SetChild(lbl)
+        btn.SetTooltipText(sender + ": " + p4.After)
+        discard btn.ConnectClicked(
+            fn() void capture($appKey, $sender, notifId) {
+                tgDismissChat(appKey, sender, notifId)
+            }
+        )
+        box.Append(btn)
+    }
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn tgIconOverlay(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_tg_overlay {
+    discard instance
+    discard appId
+    // SAFETY: null means no icon overlay widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn tgExtIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_tg_ext_iface_init {
+    discard data
+    const m extern c fn(*void, *const u8) i32 = tgMatches
+    const io extern c fn(*void, *const u8) *void = tgIconOverride
+    const sw extern c fn(*void, *const u8) *void = tgSuffixWidget
+    const ov extern c fn(*void, *const u8) *void = tgIconOverlay
+    gobject.SetSlot(table, 0, pointerAddress(m))
+    gobject.SetSlot(table, 1, pointerAddress(io))
+    gobject.SetSlot(table, 2, pointerAddress(sw))
+    gobject.SetSlot(table, 3, pointerAddress(ov))
+}
+
+extern c fn tgOnNotifClosed(
+    instance *void,
+    id u32,
+    reason u32,
+    userData *void
+) void as singularity_plugin_tg_on_closed {
+    discard instance
+    discard userData
+    DismissChatNotification(id, reason)
+}
+
+extern c fn tgOnNotifReceived(
+    instance *void,
+    id u32,
+    appName *const u8,
+    summary *const u8,
+    body *const u8,
+    icon *const u8,
+    userData *void
+) void as singularity_plugin_tg_on_received {
+    discard instance
+    discard icon
+    discard userData
+    var app = ""
+    var sum = ""
+    var msg = ""
+    // SAFETY: signal arguments are borrowed NUL-terminated C strings or null.
+    unsafe {
+        if !isNull(appName) {
+            app = glib.TextFromPointer(appName)
+        }
+        if !isNull(summary) {
+            sum = glib.TextFromPointer(summary)
+        }
+        if !isNull(body) {
+            msg = glib.TextFromPointer(body)
+        }
+    }
+    if app == "" || sum == "" return
+    const desktopId = app + ".desktop"
+    match gio.DesktopAppInfoNewFromFilename(desktopId) {
+        Some(_): RecordChatMessage(app, id, sum, msg)
+        None: RecordChatMessage(app, id, sum, msg)
+    }
+}
+
+extern c fn tgActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_tg_activate {
+    discard instance
+    if isNull(context) return
+    const eInit extern c fn(*void, *void) void = tgExtIfaceInit
+    const ext = plugins.NewInterfaceObject(
+        "MessagingDockExtension",
+        plugins.DockItemExtensionType(),
+        pointerAddress(eInit)
+    )
+    const recvFn extern c fn(
+        *void,
+        u32,
+        *const u8,
+        *const u8,
+        *const u8,
+        *const u8,
+        *void
+    ) void = tgOnNotifReceived
+    const closedFn extern c fn(*void, u32, u32, *void) void = tgOnNotifClosed
+    // SAFETY: single-threaded SIT main loop owns extension and signal ids.
+    unsafe {
+        tgContextAddr = pointerAddress(gobject.Own(context, false))
+        tgExtAddr = pointerAddress(ext)
+        tgNotifHandler = gobject.Connect(
+            context,
+            "notification-received",
+            pointerAddress(recvFn),
+            null<*void>(),
+            0
+        )
+        tgClosedHandler = gobject.Connect(
+            context,
+            "notification-closed",
+            pointerAddress(closedFn),
+            null<*void>(),
+            0
+        )
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddDockItemExtension(ext)
+    }
+}
+
+extern c fn tgDeactivate(
+    instance *void
+) void as singularity_plugin_tg_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop disconnects and unrefs handles.
+    unsafe {
+        if tgContextAddr != 0 {
+            const ctxPtr = pointerFromAddress<*void>(tgContextAddr)
+            if tgNotifHandler != 0 {
+                gobject.Disconnect(ctxPtr, tgNotifHandler)
+                tgNotifHandler = 0
+            }
+            if tgClosedHandler != 0 {
+                gobject.Disconnect(ctxPtr, tgClosedHandler)
+                tgClosedHandler = 0
+            }
+        }
+        if tgExtAddr != 0 {
+            const ePtr = pointerFromAddress<*void>(tgExtAddr)
+            if tgContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(tgContextAddr),
+                    false
+                )
+                ctx.RemoveDockItemExtension(ePtr)
+            }
+            gobject.Unref(ePtr)
+            tgExtAddr = 0
+        }
+        if tgChatsAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(tgChatsAddr))
+            tgChatsAddr = 0
+        }
+        if tgContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(tgContextAddr))
+            tgContextAddr = 0
+        }
+    }
+}
+
+extern c fn tgSettingsWidget(
+    instance *void
+) *void as singularity_plugin_tg_settings {
+    discard instance
+    // SAFETY: null means no settings widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn tgIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_tg_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = tgActivate
+    const deact extern c fn(*void) void = tgDeactivate
+    const settings extern c fn(*void) *void = tgSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = tgIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "MessagingDockPlugin",
+        pointerAddress(init)
+    )
+}

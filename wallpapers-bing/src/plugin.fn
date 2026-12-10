@@ -1,0 +1,277 @@
+package singularity.plugin.wallpapers_bing
+
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.process
+
+export c var wbContextAddr usize as singularity_plugin_wb_ctx = 0
+export c var wbProviderAddr usize as singularity_plugin_wb_prov = 0
+export c var wbCombined i32 as singularity_plugin_wb_combined = 0
+
+fn wbHelper(args [String]) String {
+    const out = process.Run(
+        "singularity-wallpaper-bing",
+        args,
+        [],
+        process.DefaultOptions()
+    ) else {
+        return ""
+    }
+    if out.ExitCode != 0 return ""
+    const textOut = out.Stdout.Text() else {
+        return ""
+    }
+    textOut
+}
+
+extern c fn wbChoices(
+    instance *void,
+    index *const u8,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wb_choices {
+    discard index
+    const raw = wbHelper(["markets"])
+    // SAFETY: records consolidated mode and completes GTask with helper output.
+    unsafe {
+        if raw != "" {
+            wbCombined = 1
+        }
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn wbFinishPtr(
+    instance *void,
+    res *void,
+    error **void
+) *void as singularity_plugin_wb_finish_ptr {
+    discard instance
+    plugins.TaskPropagatePointer(res, error)
+}
+
+extern c fn wbBrowse(
+    instance *void,
+    market *const u8,
+    query *const u8,
+    page i32,
+    refresh i32,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wb_browse {
+    discard query
+    discard page
+    var selector = "--consolidated"
+    // SAFETY: market is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(market) {
+            const textVal = glib.TextFromPointer(market)
+            if textVal != "" && textVal != "consolidated" {
+                selector = textVal
+            }
+        }
+    }
+    if refresh != 0 {
+        discard wbHelper(["list", selector, "--refresh"])
+    } else {
+        discard wbHelper(["list", selector])
+    }
+    // SAFETY: completes GTask after invoking the Bing helper.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn wbImportItem(
+    instance *void,
+    item *void,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wb_import {
+    discard item
+    // SAFETY: Bing wallpapers are already installed locally.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn wbGetId(instance *void) *const u8 as singularity_plugin_wb_id {
+    discard instance
+    // SAFETY: static C string literal lives for module lifetime.
+    unsafe {
+        return cString("bing")
+    }
+}
+
+extern c fn wbGetDisplayName(
+    instance *void
+) *u8 as singularity_plugin_wb_display_name {
+    discard instance
+    var label = i18n.Tr("Bing")
+    // SAFETY: single-threaded SIT main loop reads combined flag.
+    unsafe {
+        if wbCombined != 0 {
+            label = i18n.Tr("Bing (Combined, All Markets)")
+        }
+    }
+    plugins.DupCText(label)
+}
+
+extern c fn wbRequiresCredentials(
+    instance *void
+) i32 as singularity_plugin_wb_creds {
+    discard instance
+    0
+}
+
+extern c fn wbSupportsSearch(
+    instance *void
+) i32 as singularity_plugin_wb_search {
+    discard instance
+    0
+}
+
+extern c fn wbProvIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wb_prov_iface_init {
+    discard data
+    const ch extern c fn(*void, *const u8, *void, *void, *void) void = wbChoices
+    const fin extern c fn(*void, *void, **void) *void = wbFinishPtr
+    const br extern c fn(
+        *void,
+        *const u8,
+        *const u8,
+        i32,
+        i32,
+        *void,
+        *void,
+        *void
+    ) void = wbBrowse
+    const imp extern c fn(*void, *void, *void, *void, *void) void = wbImportItem
+    const gid extern c fn(*void) *const u8 = wbGetId
+    const gdn extern c fn(*void) *u8 = wbGetDisplayName
+    const grc extern c fn(*void) i32 = wbRequiresCredentials
+    const gss extern c fn(*void) i32 = wbSupportsSearch
+    gobject.SetSlot(table, 0, pointerAddress(ch))
+    gobject.SetSlot(table, 1, pointerAddress(fin))
+    gobject.SetSlot(table, 2, pointerAddress(br))
+    gobject.SetSlot(table, 3, pointerAddress(fin))
+    gobject.SetSlot(table, 4, pointerAddress(imp))
+    gobject.SetSlot(table, 5, pointerAddress(fin))
+    gobject.SetSlot(table, 6, pointerAddress(gid))
+    gobject.SetSlot(table, 7, pointerAddress(gdn))
+    gobject.SetSlot(table, 8, pointerAddress(grc))
+    gobject.SetSlot(table, 9, pointerAddress(gss))
+}
+
+extern c fn wbActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_wb_activate {
+    discard instance
+    if isNull(context) return
+    const pInit extern c fn(*void, *void) void = wbProvIfaceInit
+    const prov = plugins.NewInterfaceObject(
+        "WallpapersBingProvider",
+        plugins.WallpaperProviderType(),
+        pointerAddress(pInit)
+    )
+    // SAFETY: single-threaded SIT main loop owns provider and context.
+    unsafe {
+        wbContextAddr = pointerAddress(gobject.Own(context, false))
+        wbProviderAddr = pointerAddress(prov)
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddWallpaperProvider(prov)
+    }
+}
+
+extern c fn wbDeactivate(
+    instance *void
+) void as singularity_plugin_wb_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop removes provider and unrefs.
+    unsafe {
+        if wbProviderAddr != 0 {
+            const pPtr = pointerFromAddress<*void>(wbProviderAddr)
+            if wbContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(wbContextAddr),
+                    false
+                )
+                ctx.RemoveWallpaperProvider(pPtr)
+            }
+            gobject.Unref(pPtr)
+            wbProviderAddr = 0
+        }
+        if wbContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(wbContextAddr))
+            wbContextAddr = 0
+        }
+    }
+}
+
+extern c fn wbSettingsWidget(
+    instance *void
+) *void as singularity_plugin_wb_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        i18n.Tr(
+            "Adds Bing's daily wallpaper images to the wallpaper browser. " +
+            "Requires the singularity-wallpaper-bing helper."
+        )
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn wbIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wb_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = wbActivate
+    const deact extern c fn(*void) void = wbDeactivate
+    const settings extern c fn(*void) *void = wbSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = wbIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WallpapersBingPlugin",
+        pointerAddress(init)
+    )
+}

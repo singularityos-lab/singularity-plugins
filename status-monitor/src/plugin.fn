@@ -1,0 +1,447 @@
+package singularity.plugin.status_monitor
+
+import sinty
+import sinty.plugins as plugins
+import sit
+import sit.cairo as cairo
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.fs
+import std.text
+import texts
+
+export c var smContextAddr usize as singularity_plugin_sm_ctx = 0
+export c var smWidgetAddr usize as singularity_plugin_sm_widget = 0
+export c var smCpuChartAddr usize as singularity_plugin_sm_cpu_chart = 0
+export c var smRamChartAddr usize as singularity_plugin_sm_ram_chart = 0
+export c var smGpuChartAddr usize as singularity_plugin_sm_gpu_chart = 0
+export c var smCpuLblAddr usize as singularity_plugin_sm_cpu_lbl = 0
+export c var smRamLblAddr usize as singularity_plugin_sm_ram_lbl = 0
+export c var smGpuLblAddr usize as singularity_plugin_sm_gpu_lbl = 0
+export c var smGpuBoxAddr usize as singularity_plugin_sm_gpu_box = 0
+export c var smTimer u32 as singularity_plugin_sm_timer = 0
+export c var smLastTotal u64 as singularity_plugin_sm_last_tot = 0
+export c var smLastIdle u64 as singularity_plugin_sm_last_idl = 0
+export c var smCpuHist [60]f64 as singularity_plugin_sm_cpu_hist = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+]
+export c var smRamHist [60]f64 as singularity_plugin_sm_ram_hist = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+]
+export c var smGpuHist [60]f64 as singularity_plugin_sm_gpu_hist = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+]
+
+fn parseFirstUint(line String) u64 {
+    var total u64 = 0
+    var started = false
+    var i u64 = 0
+    const length = text.ByteLen(line)
+    while i < length {
+        const b = texts.ByteAt(line, i)
+        if b >= 48 && b <= 57 {
+            started = true
+            total = total * 10 + u64.From(b - 48)
+        } else {
+            if started break
+        }
+        i += 1
+    }
+    total
+}
+
+fn sampleCpu() f64 {
+    const raw = fs.ReadTextSync("/proc/stat", 16384) else {
+        return 0.0
+    }
+    const firstLine = texts.Cut(raw, "\n").Before + ""
+    const fields = texts.Fields(firstLine)
+    if fields.Len() < 5 return 0.0
+    var total u64 = 0
+    var i = 1
+    while i < fields.Len() {
+        total += parseFirstUint(fields.At(i))
+        i += 1
+    }
+    const idle = parseFirstUint(fields.At(4))
+    var usage f64 = 0.0
+    // SAFETY: single-threaded SIT main loop owns CPU counters.
+    unsafe {
+        if total > smLastTotal && idle >= smLastIdle {
+            const dt = total - smLastTotal
+            const di = idle - smLastIdle
+            if dt > 0 && dt >= di {
+                usage = ratio(dt - di, dt)
+            }
+        }
+        smLastTotal = total
+        smLastIdle = idle
+    }
+    usage
+}
+
+fn sampleRam() f64 {
+    const raw = fs.ReadTextSync("/proc/meminfo", 32768) else {
+        return 0.0
+    }
+    const lines = texts.Split(raw, 10)
+    var totalKb u64 = 0
+    var availKb u64 = 0
+    var i = 0
+    while i < lines.Len() {
+        const line = lines.At(i)
+        if text.StartsWith(line, "MemTotal:") {
+            totalKb = parseFirstUint(line)
+        }
+        if text.StartsWith(line, "MemAvailable:") {
+            availKb = parseFirstUint(line)
+        }
+        i += 1
+    }
+    if totalKb == 0 || availKb > totalKb return 0.0
+    ratio(totalKb - availKb, totalKb)
+}
+
+fn ratio(part u64, whole u64) f64 {
+    const top = f64.From(part) else {
+        return 0.0
+    }
+    const bottom = f64.From(whole) else {
+        return 0.0
+    }
+    top / bottom
+}
+
+fn sampleGpu() f64 {
+    const paths = [
+        "/sys/class/drm/card0/device/gpu_busy_percent",
+        "/sys/class/drm/card1/device/gpu_busy_percent"
+    ]
+    var i usize = 0
+    while i < len(paths) {
+        const raw = fs.ReadTextSync(paths[i], 64) else {
+            i += 1
+            continue
+        }
+        const pct = parseFirstUint(raw)
+        if pct <= 100 return ratio(pct, 100)
+        i += 1
+    }
+    - 1.0
+}
+
+fn pushed(hist [60]f64, value f64) [60]f64 {
+    var next = hist
+    var i usize = 0
+    while i < 59 {
+        next[i] = hist[i + 1]
+        i += 1
+    }
+    next[59] = value
+    next
+}
+
+fn percentText(value f64) String {
+    var clamped = value
+    if clamped < 0.0 {
+        clamped = 0.0
+    }
+    if clamped > 1.0 {
+        clamped = 1.0
+    }
+    const pct = i32.From(clamped * 100.0) else {
+        return "0%"
+    }
+    format.I32(pct) + "%"
+}
+
+fn histAt(hist [60]f64, index i32) f64 {
+    const slot = usize.From(index) else {
+        return 0.0
+    }
+    const value = hist[slot]
+    if value > 1.0 return 1.0
+    if value < 0.0 return 0.0
+    value
+}
+
+fn drawSeries(
+    ctx cairo.Context,
+    hist [60]f64,
+    w i32,
+    h i32,
+    r f64,
+    g f64,
+    b f64
+) void {
+    if w <= 1 || h <= 1 return
+    const fw = f64.From(w)
+    const fh = f64.From(h)
+    const step = fw / 59.0
+    ctx.MoveTo(0.0, fh)
+    var i = 0
+    while i < 60 {
+        const val = histAt(hist, i)
+        ctx.LineTo(f64.From(i) * step, fh - val * fh)
+        i += 1
+    }
+    ctx.LineTo(fw, fh)
+    ctx.ClosePath()
+    ctx.SetSourceRgba(r, g, b, 0.2)
+    ctx.Fill()
+    i = 0
+    while i < 60 {
+        const val = histAt(hist, i)
+        const x = f64.From(i) * step
+        const y = fh - val * fh
+        if i == 0 {
+            ctx.MoveTo(x, y)
+        } else {
+            ctx.LineTo(x, y)
+        }
+        i += 1
+    }
+    ctx.SetSourceRgba(r, g, b, 1.0)
+    ctx.SetLineWidth(2.0)
+    ctx.Stroke()
+}
+
+fn showPercent(address usize, value f64) void {
+    if address == 0 return
+    // SAFETY: the address was stored from a label owned until deactivate.
+    unsafe {
+        sit.LabelFrom(pointerFromAddress<*void>(address), false).SetLabel(
+            percentText(value)
+        )
+    }
+}
+
+fn redraw(address usize) void {
+    if address == 0 return
+    // SAFETY: the address was stored from a chart owned until deactivate.
+    unsafe {
+        sit.WidgetFrom(pointerFromAddress<*void>(address), false).QueueDraw()
+    }
+}
+
+fn updateGpu(gpu f64) void {
+    // SAFETY: single-threaded SIT main loop owns history and widgets.
+    unsafe {
+        if smGpuBoxAddr != 0 {
+            const gpuBox = sit.BoxFrom(
+                pointerFromAddress<*void>(smGpuBoxAddr),
+                false
+            )
+            gpuBox.SetVisible(gpu >= 0.0)
+        }
+        if gpu < 0.0 return
+        smGpuHist = pushed(smGpuHist, gpu)
+        showPercent(smGpuLblAddr, gpu)
+        redraw(smGpuChartAddr)
+    }
+}
+
+fn updateStats() bool {
+    const cpu = sampleCpu()
+    const ram = sampleRam()
+    // SAFETY: single-threaded SIT main loop owns history and widgets.
+    unsafe {
+        smCpuHist = pushed(smCpuHist, cpu)
+        smRamHist = pushed(smRamHist, ram)
+        showPercent(smCpuLblAddr, cpu)
+        showPercent(smRamLblAddr, ram)
+        updateGpu(sampleGpu())
+        redraw(smCpuChartAddr)
+        redraw(smRamChartAddr)
+    }
+    true
+}
+
+fn buildChartCard(title String, kind i32) sit.Box {
+    const card = sit.NewBox(.Vertical, 4)
+    card.SetHexpand(true)
+    card.AddCssClass("card")
+    const header = sit.NewBox(.Horizontal, 4)
+    header.SetMarginTop(8)
+    header.SetMarginStart(12)
+    header.SetMarginEnd(12)
+    const titleLbl = sit.NewLabel(title)
+    titleLbl.AddCssClass("caption-heading")
+    titleLbl.SetHexpand(true)
+    titleLbl.SetHalign(.Start)
+    titleLbl.SetOpacity(0.7)
+    const valueLbl = sit.NewLabel("0%")
+    valueLbl.AddCssClass("title-3")
+    header.Append(titleLbl)
+    header.Append(valueLbl)
+    card.Append(header)
+    const area = sinty.NewDrawingArea(
+        fn(canvas sinty.Canvas, width i32, height i32) void capture(kind) {
+            const cr = canvas.Context()
+            // SAFETY: single-threaded SIT draw callback reads history arrays.
+            unsafe {
+                if kind == 0 {
+                    drawSeries(cr, smCpuHist, width, height, 0.21, 0.52, 0.89)
+                    return
+                }
+                if kind == 1 {
+                    drawSeries(cr, smRamHist, width, height, 0.61, 0.35, 0.71)
+                    return
+                }
+                drawSeries(cr, smGpuHist, width, height, 0.95, 0.61, 0.07)
+            }
+        }
+    )
+    area.SetSizeRequest(-1, 50)
+    area.SetMarginBottom(8)
+    card.Append(area)
+    const lblAddr = pointerAddress(gobject.Own(valueLbl.Pointer(), false))
+    const chartAddr = pointerAddress(gobject.Own(area.Pointer(), false))
+    // SAFETY: single-threaded SIT main loop stores widget addresses.
+    unsafe {
+        if kind == 0 {
+            smCpuLblAddr = lblAddr
+            smCpuChartAddr = chartAddr
+        } else {
+            if kind == 1 {
+                smRamLblAddr = lblAddr
+                smRamChartAddr = chartAddr
+            } else {
+                smGpuLblAddr = lblAddr
+                smGpuChartAddr = chartAddr
+            }
+        }
+    }
+    card
+}
+
+fn unrefAddr(addr usize) void {
+    if addr == 0 return
+    // SAFETY: address was created via gobject.Own.
+    unsafe {
+        gobject.Unref(pointerFromAddress<*void>(addr))
+    }
+}
+
+extern c fn smActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_sm_activate {
+    discard instance
+    if isNull(context) return
+    const root = sit.NewBox(.Horizontal, 12)
+    root.SetMarginBottom(12)
+    const cpuBox = buildChartCard("CPU", 0)
+    const ramBox = buildChartCard("Memory", 1)
+    const gpuBox = buildChartCard("GPU", 2)
+    gpuBox.SetVisible(false)
+    root.Append(cpuBox)
+    root.Append(ramBox)
+    root.Append(gpuBox)
+    // SAFETY: single-threaded SIT main loop owns widgets and timer.
+    unsafe {
+        smContextAddr = pointerAddress(gobject.Own(context, false))
+        smWidgetAddr = pointerAddress(gobject.Own(root.Pointer(), false))
+        smGpuBoxAddr = pointerAddress(gobject.Own(gpuBox.Pointer(), false))
+        discard updateStats()
+        smTimer = glib.TimeoutAddFull(0,
+            1000,
+            fn() bool {
+                updateStats()
+            }
+        )
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddSidebarWidget(pointerFromAddress<*void>(smWidgetAddr))
+    }
+}
+
+extern c fn smDeactivate(
+    instance *void
+) void as singularity_plugin_sm_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop stops timer and unrefs widgets.
+    unsafe {
+        if smTimer != 0 {
+            discard glib.SourceRemove(smTimer)
+            smTimer = 0
+        }
+        if smWidgetAddr != 0 {
+            const wPtr = pointerFromAddress<*void>(smWidgetAddr)
+            if smContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(smContextAddr),
+                    false
+                )
+                ctx.RemoveSidebarWidget(wPtr)
+            }
+            gobject.Unref(wPtr)
+            smWidgetAddr = 0
+        }
+        unrefAddr(smCpuChartAddr)
+        unrefAddr(smRamChartAddr)
+        unrefAddr(smGpuChartAddr)
+        unrefAddr(smCpuLblAddr)
+        unrefAddr(smRamLblAddr)
+        unrefAddr(smGpuLblAddr)
+        unrefAddr(smGpuBoxAddr)
+        unrefAddr(smContextAddr)
+        smCpuChartAddr = 0
+        smRamChartAddr = 0
+        smGpuChartAddr = 0
+        smCpuLblAddr = 0
+        smRamLblAddr = 0
+        smGpuLblAddr = 0
+        smGpuBoxAddr = 0
+        smContextAddr = 0
+    }
+}
+
+extern c fn smSettingsWidget(
+    instance *void
+) *void as singularity_plugin_sm_settings {
+    discard instance
+    // SAFETY: null means no settings widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn smIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_sm_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = smActivate
+    const deact extern c fn(*void) void = smDeactivate
+    const settings extern c fn(*void) *void = smSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = smIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "StatusMonitorPlugin",
+        pointerAddress(init)
+    )
+}

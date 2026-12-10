@@ -1,0 +1,313 @@
+package singularity.plugin.wallpapers_stock
+
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.process
+
+export c var wsStockContextAddr usize as singularity_plugin_wst_ctx = 0
+export c var wsOpenverseAddr usize as singularity_plugin_wst_ov = 0
+export c var wsUnsplashAddr usize as singularity_plugin_wst_un = 0
+
+fn wstIsUnsplash(instance *void) bool {
+    // SAFETY: compares opaque GObject instance address against module slot.
+    unsafe {
+        return pointerAddress(instance) == wsUnsplashAddr
+    }
+}
+
+fn wstHelper(unsplash bool, args [String]) String {
+    var program = "singularity-wallpaper-openverse"
+    if unsplash {
+        program = "singularity-wallpaper-unsplash"
+    }
+    const out = process.Run(
+        program,
+        args,
+        [],
+        process.DefaultOptions()
+    ) else {
+        return ""
+    }
+    if out.ExitCode != 0 return ""
+    const textOut = out.Stdout.Text() else {
+        return ""
+    }
+    textOut
+}
+
+extern c fn wstChoices(
+    instance *void,
+    index *const u8,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wst_choices {
+    discard index
+    // SAFETY: stock providers expose search without preset categories.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn wstFinishPtr(
+    instance *void,
+    res *void,
+    error **void
+) *void as singularity_plugin_wst_finish_ptr {
+    discard instance
+    plugins.TaskPropagatePointer(res, error)
+}
+
+extern c fn wstBrowse(
+    instance *void,
+    choice *const u8,
+    query *const u8,
+    page i32,
+    refresh i32,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wst_browse {
+    discard choice
+    var q = ""
+    // SAFETY: query is a borrowed NUL-terminated string or null.
+    unsafe {
+        if !isNull(query) {
+            q = glib.TextFromPointer(query)
+        }
+    }
+    const unsplash = wstIsUnsplash(instance)
+    if refresh != 0 {
+        discard wstHelper(
+            unsplash,
+            ["search", q, "--page", format.I32(page), "--refresh"]
+        )
+    } else {
+        discard wstHelper(unsplash, ["search", q, "--page", format.I32(page)])
+    }
+    // SAFETY: completes GTask after invoking the stock photo helper.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn wstImportItem(
+    instance *void,
+    item *void,
+    cancel *void,
+    callback *void,
+    userData *void
+) void as singularity_plugin_wst_import {
+    discard item
+    // SAFETY: completes GTask for import_item.
+    unsafe {
+        plugins.TaskCompletePointer(
+            instance,
+            cancel,
+            callback,
+            userData,
+            null<*void>()
+        )
+    }
+}
+
+extern c fn wstGetId(instance *void) *const u8 as singularity_plugin_wst_id {
+    // SAFETY: static C string literals live for module lifetime.
+    unsafe {
+        if wstIsUnsplash(instance) return cString("unsplash")
+        return cString("openverse")
+    }
+}
+
+extern c fn wstGetDisplayName(
+    instance *void
+) *u8 as singularity_plugin_wst_display_name {
+    var label = i18n.Tr("Openverse")
+    if wstIsUnsplash(instance) {
+        label = i18n.Tr("Unsplash")
+    }
+    plugins.DupCText(label)
+}
+
+extern c fn wstRequiresCredentials(
+    instance *void
+) i32 as singularity_plugin_wst_creds {
+    if wstIsUnsplash(instance) return 1
+    0
+}
+
+extern c fn wstSupportsSearch(
+    instance *void
+) i32 as singularity_plugin_wst_search {
+    discard instance
+    1
+}
+
+extern c fn wstProvIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wst_prov_iface_init {
+    discard data
+    const ch extern c fn(
+        *void,
+        *const u8,
+        *void,
+        *void,
+        *void
+    ) void = wstChoices
+    const fin extern c fn(*void, *void, **void) *void = wstFinishPtr
+    const br extern c fn(
+        *void,
+        *const u8,
+        *const u8,
+        i32,
+        i32,
+        *void,
+        *void,
+        *void
+    ) void = wstBrowse
+    const imp extern c fn(
+        *void,
+        *void,
+        *void,
+        *void,
+        *void
+    ) void = wstImportItem
+    const gid extern c fn(*void) *const u8 = wstGetId
+    const gdn extern c fn(*void) *u8 = wstGetDisplayName
+    const grc extern c fn(*void) i32 = wstRequiresCredentials
+    const gss extern c fn(*void) i32 = wstSupportsSearch
+    gobject.SetSlot(table, 0, pointerAddress(ch))
+    gobject.SetSlot(table, 1, pointerAddress(fin))
+    gobject.SetSlot(table, 2, pointerAddress(br))
+    gobject.SetSlot(table, 3, pointerAddress(fin))
+    gobject.SetSlot(table, 4, pointerAddress(imp))
+    gobject.SetSlot(table, 5, pointerAddress(fin))
+    gobject.SetSlot(table, 6, pointerAddress(gid))
+    gobject.SetSlot(table, 7, pointerAddress(gdn))
+    gobject.SetSlot(table, 8, pointerAddress(grc))
+    gobject.SetSlot(table, 9, pointerAddress(gss))
+}
+
+extern c fn wstActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_wst_activate {
+    discard instance
+    if isNull(context) return
+    const pInit extern c fn(*void, *void) void = wstProvIfaceInit
+    const ov = plugins.NewInterfaceObject(
+        "WallpapersStockProvider",
+        plugins.WallpaperProviderType(),
+        pointerAddress(pInit)
+    )
+    const un = plugins.NewInterfaceObject(
+        "WallpapersStockProvider",
+        plugins.WallpaperProviderType(),
+        pointerAddress(pInit)
+    )
+    // SAFETY: single-threaded SIT main loop owns both providers and context.
+    unsafe {
+        wsStockContextAddr = pointerAddress(gobject.Own(context, false))
+        wsOpenverseAddr = pointerAddress(ov)
+        wsUnsplashAddr = pointerAddress(un)
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddWallpaperProvider(ov)
+        ctx.AddWallpaperProvider(un)
+    }
+}
+
+extern c fn wstDeactivate(
+    instance *void
+) void as singularity_plugin_wst_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop removes both providers and unrefs.
+    unsafe {
+        if wsOpenverseAddr != 0 {
+            const p = pointerFromAddress<*void>(wsOpenverseAddr)
+            if wsStockContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(wsStockContextAddr),
+                    false
+                )
+                ctx.RemoveWallpaperProvider(p)
+            }
+            gobject.Unref(p)
+            wsOpenverseAddr = 0
+        }
+        if wsUnsplashAddr != 0 {
+            const p = pointerFromAddress<*void>(wsUnsplashAddr)
+            if wsStockContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(wsStockContextAddr),
+                    false
+                )
+                ctx.RemoveWallpaperProvider(p)
+            }
+            gobject.Unref(p)
+            wsUnsplashAddr = 0
+        }
+        if wsStockContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(wsStockContextAddr))
+            wsStockContextAddr = 0
+        }
+    }
+}
+
+extern c fn wstSettingsWidget(
+    instance *void
+) *void as singularity_plugin_wst_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        i18n.Tr(
+            "Adds searchable Openverse and Unsplash wallpapers to the " +
+            "wallpaper browser. Requires the singularity-wallpaper-openverse " +
+            "and singularity-wallpaper-unsplash helpers."
+        )
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn wstIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wst_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = wstActivate
+    const deact extern c fn(*void) void = wstDeactivate
+    const settings extern c fn(*void) *void = wstSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = wstIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WallpapersStockPlugin",
+        pointerAddress(init)
+    )
+}

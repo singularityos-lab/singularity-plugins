@@ -1,0 +1,314 @@
+package singularity.plugin.tray_icons
+
+import sinty
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.text
+import texts
+
+export c var trContextAddr usize as singularity_plugin_tr_ctx = 0
+export c var trBoxAddr usize as singularity_plugin_tr_box = 0
+export c var trBusOwnId u32 as singularity_plugin_tr_own = 0
+export c var trSubNames u32 as singularity_plugin_tr_sub = 0
+export c var trItemsAddr usize as singularity_plugin_tr_items = 0
+
+fn watcherXml() String {
+    "<node><interface name='org.kde.StatusNotifierWatcher'>" +
+        "<method name='RegisterStatusNotifierItem'>" +
+        "<arg name='service' type='s' direction='in'/></method>" +
+        "<method name='RegisterStatusNotifierHost'>" +
+        "<arg name='service' type='s' direction='in'/></method>" +
+        "<signal name='StatusNotifierItemRegistered'>" +
+        "<arg name='service' type='s'/></signal>" +
+        "<signal name='StatusNotifierItemUnregistered'>" +
+        "<arg name='service' type='s'/></signal>" +
+        "<signal name='StatusNotifierHostRegistered'/>" +
+        "<property name='RegisteredStatusNotifierItems' type='as' " +
+        "access='read'/>" +
+        "<property name='IsStatusNotifierHostRegistered' type='b' " +
+        "access='read'/>" +
+        "<property name='ProtocolVersion' type='i' access='read'/>" +
+        "</interface></node>"
+}
+
+fn trReadItems() texts.List {
+    var list = texts.NewList()
+    // SAFETY: trItemsAddr holds a g_strdup'd newline list or 0.
+    unsafe {
+        if trItemsAddr == 0 return list
+        const raw = glib.TextFromPointer(
+            pointerFromAddress<*const u8>(trItemsAddr)
+        )
+        if raw == "" return list
+        const lines = texts.Split(raw, 10)
+        var i = 0
+        while i < lines.Len() {
+            if lines.At(i) != "" {
+                list.Append(lines.At(i) + "")
+            }
+            i += 1
+        }
+    }
+    list
+}
+
+fn trWriteItems(list texts.List) void {
+    const joined = texts.Join(list, "\n")
+    // SAFETY: single-threaded SIT main loop updates items list.
+    unsafe {
+        if trItemsAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(trItemsAddr))
+        }
+        trItemsAddr = pointerAddress(plugins.DupCText(joined))
+    }
+}
+
+fn trClearBox(box sit.Box) void {
+    while true {
+        const child = match box.GetFirstChild() {
+            Some(found): found
+            None: { break }
+        }
+        box.Remove(child)
+    }
+}
+
+fn trActivateItem(svcName String, path String) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.CallWith(
+        svcName,
+        path,
+        "org.kde.StatusNotifierItem",
+        "Activate",
+        sinty.VariantTuple2(sinty.VariantInt32(0), sinty.VariantInt32(0)),
+        0,
+        2000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        }
+    )
+}
+
+fn trRebuildBar() void {
+    // SAFETY: single-threaded SIT main loop rebuilds tray icons box.
+    unsafe {
+        if trBoxAddr == 0 return
+        const box = sit.BoxFrom(pointerFromAddress<*void>(trBoxAddr), false)
+        trClearBox(box)
+        const items = trReadItems()
+        var i = 0
+        while i < items.Len() {
+            const entry = items.At(i)
+            i += 1
+            const cut = texts.Cut(entry, "/")
+            var svcName = entry + ""
+            var path = "/StatusNotifierItem"
+            if cut.Found {
+                svcName = cut.Before + ""
+                path = "/" + cut.After
+            }
+            const btn = sit.NewButtonFromIconName("application-x-executable")
+            btn.AddCssClass("flat")
+            btn.AddCssClass("panel-button")
+            btn.SetTooltipText(svcName)
+            const svc = svcName + ""
+            const objPath = path + ""
+            discard btn.ConnectClicked(
+                fn() void capture($svc, $objPath) {
+                    trActivateItem(svc, objPath)
+                }
+            )
+            box.Append(btn)
+        }
+    }
+}
+
+fn trRegisterItem(sender String, svcName String) void {
+    var full = svcName + ""
+    if text.StartsWith(svcName, "/") {
+        full = sender + svcName
+    } else {
+        if !text.Contains(svcName, "/") {
+            full = svcName + "/StatusNotifierItem"
+        }
+    }
+    var items = trReadItems()
+    if !items.Contains(full) {
+        items.Append(full + "")
+        trWriteItems(items)
+        trRebuildBar()
+    }
+}
+
+fn trDropOwner(owner String) void {
+    if owner == "" return
+    const items = trReadItems()
+    var kept = texts.NewList()
+    var changed = false
+    var i = 0
+    while i < items.Len() {
+        const entry = items.At(i)
+        i += 1
+        if text.StartsWith(entry, owner + "/") {
+            changed = true
+            continue
+        }
+        kept.Append(entry + "")
+    }
+    if changed {
+        trWriteItems(kept)
+        trRebuildBar()
+    }
+}
+
+fn trHandleCall(call sinty.Invocation, args sinty.Variant) void {
+    if call.Method == "RegisterStatusNotifierItem" {
+        if args.Len() > 0 {
+            trRegisterItem(call.Sender, args.At(0).Text())
+        }
+        call.ReturnEmpty()
+        return
+    }
+    if call.Method == "RegisterStatusNotifierHost" {
+        call.ReturnEmpty()
+        return
+    }
+    if call.Method == "RegisteredStatusNotifierItems" {
+        call.Return(sinty.VariantTuple1(sinty.VariantStrings(trReadItems())))
+        return
+    }
+    if call.Method == "IsStatusNotifierHostRegistered" {
+        call.Return(sinty.VariantTuple1(sinty.VariantBool(true)))
+        return
+    }
+    if call.Method == "ProtocolVersion" {
+        call.Return(sinty.VariantTuple1(sinty.VariantInt32(0)))
+        return
+    }
+    call.Fail(sinty.BusErrorUnknownMethod(), "Unknown method: " + call.Method)
+}
+
+extern c fn trActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_tr_activate {
+    discard instance
+    if isNull(context) return
+    const container = sit.NewBox(.Horizontal, 2)
+    container.AddCssClass("tray-icons")
+    container.SetValign(.Center)
+    // SAFETY: single-threaded SIT main loop owns container and DBus watcher.
+    unsafe {
+        trContextAddr = pointerAddress(gobject.Own(context, false))
+        trBoxAddr = pointerAddress(gobject.Own(container.Pointer(), false))
+        match sinty.SessionBus() {
+            Some(bus): {
+                // Without the bus object no tray icons appear; nothing to undo.
+                discard bus.Export(
+                    "/StatusNotifierWatcher",
+                    watcherXml(),
+                    "org.kde.StatusNotifierWatcher",
+                    fn(call sinty.Invocation, args sinty.Variant) void {
+                        trHandleCall(call, args)
+                    }
+                )
+                trBusOwnId = bus.OwnName("org.kde.StatusNotifierWatcher")
+                trSubNames = bus.Subscribe(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    "",
+                    fn(sender String, args sinty.Variant) void {
+                        discard sender
+                        if args.Len() >= 3 && args.At(2).Text() == "" {
+                            trDropOwner(args.At(0).Text())
+                        }
+                    }
+                )
+            }
+            None: {}
+        }
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddPanelWidget(
+            pointerFromAddress<*void>(trBoxAddr),
+            sit.AlignValue(.End)
+        )
+    }
+}
+
+extern c fn trDeactivate(
+    instance *void
+) void as singularity_plugin_tr_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop tears down watcher and widgets.
+    unsafe {
+        match sinty.SessionBus() {
+            Some(bus): {
+                if trSubNames != 0 {
+                    bus.Unsubscribe(trSubNames)
+                    trSubNames = 0
+                }
+            }
+            None: {}
+        }
+        if trBoxAddr != 0 {
+            const bPtr = pointerFromAddress<*void>(trBoxAddr)
+            if trContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(trContextAddr),
+                    false
+                )
+                ctx.RemovePanelWidget(bPtr)
+            }
+            gobject.Unref(bPtr)
+            trBoxAddr = 0
+        }
+        if trItemsAddr != 0 {
+            plugins.FreeMemory(pointerFromAddress<*void>(trItemsAddr))
+            trItemsAddr = 0
+        }
+        if trContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(trContextAddr))
+            trContextAddr = 0
+        }
+    }
+}
+
+extern c fn trSettingsWidget(
+    instance *void
+) *void as singularity_plugin_tr_settings {
+    discard instance
+    const lbl = sit.NewLabel("Shows system tray (StatusNotifierItem) icons.")
+    gobject.Own(lbl.Pointer(), false)
+}
+
+extern c fn trIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_tr_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = trActivate
+    const deact extern c fn(*void) void = trDeactivate
+    const settings extern c fn(*void) *void = trSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = trIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "TrayIconsPlugin",
+        pointerAddress(init)
+    )
+}

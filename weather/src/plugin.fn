@@ -1,0 +1,342 @@
+package singularity.plugin.weather
+
+import sinty
+import sinty.i18n as i18n
+import sinty.json as sjson
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.fs
+import std.json as tree
+import xdg
+
+export c var wxContextAddr usize as singularity_plugin_wx_ctx = 0
+export c var wxBtnAddr usize as singularity_plugin_wx_btn = 0
+export c var wxIconAddr usize as singularity_plugin_wx_icon = 0
+export c var wxLabelAddr usize as singularity_plugin_wx_lbl = 0
+export c var wxTimer u32 as singularity_plugin_wx_timer = 0
+export c var wxLastRequest i64 as singularity_plugin_wx_last_req = 0
+
+fn wxStaleSeconds() i64 {
+    1800
+}
+
+fn wxSnapshotPath() String {
+    xdg.CacheHome() + "/singularity-weather/snapshot.json"
+}
+
+fn wxCallApp(actionName String, param String) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    var params = sinty.NewVariantBuilder("av")
+    if param != "" {
+        params.Add(sinty.VariantBoxed(sinty.VariantText(param)))
+    }
+    var platform = sinty.NewVariantBuilder("a{sv}")
+    const payload = sinty.VariantTuple3(
+        sinty.VariantText(actionName),
+        params.End(),
+        platform.End()
+    )
+    bus.CallWith(
+        "dev.sinty.weather",
+        "/dev/sinty/weather",
+        "org.freedesktop.Application",
+        "ActivateAction",
+        payload,
+        0,
+        30000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        }
+    )
+}
+
+struct wxPlace {
+    Found bool
+    Stale bool
+    Id String
+    Name String
+    Temperature String
+    Condition String
+    Icon String
+    High String
+    Low String
+}
+
+fn emptyPlace(stale bool) wxPlace {
+    wxPlace {
+        Found = false
+        Stale = stale
+        Id = ""
+        Name = ""
+        Temperature = ""
+        Condition = ""
+        Icon = "weather-few-clouds"
+        High = ""
+        Low = ""
+    }
+}
+
+fn objText(&obj tree.Object, key String, fallback String) String {
+    match obj.Take(key) {
+        Some(value): match sjson.TextOf(value) {
+            Some(found): found
+            None: fallback + ""
+        }
+        None: fallback + ""
+    }
+}
+
+fn objInt(&obj tree.Object, key String) i64 {
+    match obj.Take(key) {
+        Some(value): sjson.IntOf(value)
+        None: 0
+    }
+}
+
+fn readWxSnapshot() wxPlace {
+    const raw = fs.ReadTextSync(wxSnapshotPath(), 4194304) else {
+        return emptyPlace(true)
+    }
+    const parsed = tree.Parse(raw) else {
+        return emptyPlace(true)
+    }
+    var root = match parsed {
+        Object(members): members
+        _: { return emptyPlace(true) }
+    }
+    const selected = objText(&root, "selected", "")
+    var places = match root.Take("places") {
+        Some(value): match value {
+            Array(list): list
+            _: { return emptyPlace(true) }
+        }
+        None: { return emptyPlace(true) }
+    }
+    var picked = emptyPlace(false)
+    var sawAny = false
+    while true {
+        const next = places.PopFront()
+        const entry = match next {
+            Some(item): item
+            None: { break }
+        }
+        var obj = match entry {
+            Object(members): members
+            _: { continue }
+        }
+        sawAny = true
+        const id = objText(&obj, "id", "")
+        const temp = objText(&obj, "temperature", "")
+        const cond = objText(&obj, "condition", "")
+        const name = objText(&obj, "name", "")
+        const icon = objText(&obj, "icon", "weather-few-clouds")
+        const high = objText(&obj, "high", "")
+        const low = objText(&obj, "low", "")
+        const fetched = objInt(&obj, "fetched_at")
+        const nowSec = glib.GetRealTime() / 1000000
+        const stale = nowSec - fetched > wxStaleSeconds()
+        if !picked.Found || id == selected {
+            picked = wxPlace {
+                Found = temp != ""
+                Stale = stale
+                Id = id + ""
+                Name = name + ""
+                Temperature = temp + ""
+                Condition = cond + ""
+                Icon = icon + ""
+                High = high + ""
+                Low = low + ""
+            }
+            if id == selected break
+        }
+    }
+    if !sawAny return emptyPlace(false)
+    picked
+}
+
+fn wxSummary(place wxPlace) String {
+    var summary = place.Name + ": " + place.Temperature + " " + place.Condition
+    if place.High != "" {
+        summary = summary + ", high " + place.High + ", low " + place.Low
+    }
+    summary
+}
+
+fn updateWxDisplay() void {
+    const place = readWxSnapshot()
+    // SAFETY: single-threaded SIT main loop owns widgets and request time.
+    unsafe {
+        if wxBtnAddr == 0 return
+        if place.Stale {
+            const nowSec = glib.GetRealTime() / 1000000
+            if nowSec - wxLastRequest > 900 {
+                wxLastRequest = nowSec
+                wxCallApp("refresh-snapshot", "")
+            }
+        }
+        const btn = sit.ButtonFrom(pointerFromAddress<*void>(wxBtnAddr), false)
+        if !place.Found {
+            btn.SetVisible(false)
+            return
+        }
+        if wxLabelAddr != 0 {
+            const lbl = sit.LabelFrom(
+                pointerFromAddress<*void>(wxLabelAddr),
+                false
+            )
+            lbl.SetLabel(place.Temperature)
+        }
+        if wxIconAddr != 0 {
+            const icon = sit.ImageFrom(
+                pointerFromAddress<*void>(wxIconAddr),
+                false
+            )
+            icon.SetFromIconName(place.Icon + "-symbolic")
+        }
+        btn.SetTooltipText(wxSummary(place))
+        btn.SetVisible(true)
+    }
+}
+
+extern c fn wxActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_wx_activate {
+    discard instance
+    if isNull(context) return
+    const btn = sit.NewButton()
+    btn.AddCssClass("flat")
+    btn.AddCssClass("panel-button")
+    btn.SetVisible(false)
+    discard btn.ConnectClicked(
+        fn() void {
+            const place = readWxSnapshot()
+            if place.Id != "" {
+                wxCallApp("show-place", place.Id)
+                return
+            }
+            wxCallApp("add-place", "")
+        }
+    )
+    const box = sit.NewBox(.Horizontal, 4)
+    box.SetValign(.Center)
+    const icon = sit.NewImageFromIconName("weather-few-clouds-symbolic")
+    icon.SetPixelSize(14)
+    box.Append(icon)
+    const lbl = sit.NewLabel("")
+    lbl.AddCssClass("caption")
+    box.Append(lbl)
+    btn.SetChild(box)
+    // SAFETY: single-threaded SIT main loop owns handles and timer.
+    unsafe {
+        wxContextAddr = pointerAddress(gobject.Own(context, false))
+        wxBtnAddr = pointerAddress(gobject.Own(btn.Pointer(), false))
+        wxIconAddr = pointerAddress(gobject.Own(icon.Pointer(), false))
+        wxLabelAddr = pointerAddress(gobject.Own(lbl.Pointer(), false))
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddClockSuffixWidget(pointerFromAddress<*void>(wxBtnAddr))
+        updateWxDisplay()
+        wxTimer = glib.TimeoutAddSecondsFull(0,
+            60,
+            fn() bool {
+                updateWxDisplay()
+                true
+            }
+        )
+    }
+}
+
+extern c fn wxDeactivate(
+    instance *void
+) void as singularity_plugin_wx_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop removes timer and widgets.
+    unsafe {
+        if wxTimer != 0 {
+            discard glib.SourceRemove(wxTimer)
+            wxTimer = 0
+        }
+        if wxBtnAddr != 0 {
+            const btnPtr = pointerFromAddress<*void>(wxBtnAddr)
+            if wxContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(wxContextAddr),
+                    false
+                )
+                ctx.RemoveClockSuffixWidget(btnPtr)
+            }
+            gobject.Unref(btnPtr)
+            wxBtnAddr = 0
+        }
+        if wxIconAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(wxIconAddr))
+            wxIconAddr = 0
+        }
+        if wxLabelAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(wxLabelAddr))
+            wxLabelAddr = 0
+        }
+        if wxContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(wxContextAddr))
+            wxContextAddr = 0
+        }
+    }
+}
+
+extern c fn wxSettingsWidget(
+    instance *void
+) *void as singularity_plugin_wx_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+    const desc = sit.NewLabel(
+        i18n.Tr(
+            "Shows the temperature of the place selected in Weather, " +
+            "with its units. Click it to open Weather there."
+        )
+    )
+    desc.SetWrap(true)
+    desc.SetXalign(0.0)
+    box.Append(desc)
+    const place = readWxSnapshot()
+    if place.Found {
+        const info = sit.NewLabel(wxSummary(place))
+        info.SetXalign(0.0)
+        info.AddCssClass("dim-label")
+        box.Append(info)
+    }
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn wxIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wx_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = wxActivate
+    const deact extern c fn(*void) void = wxDeactivate
+    const settings extern c fn(*void) *void = wxSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = wxIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WeatherPlugin",
+        pointerAddress(init)
+    )
+}
