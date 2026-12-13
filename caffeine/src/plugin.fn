@@ -3,6 +3,7 @@ package singularity.plugin.caffeine
 import sinty
 import sinty.plugins as plugins
 import sit
+import sit.glib
 import sit.gobject as gobject
 
 export c var cafContextAddr usize as singularity_plugin_caf_ctx = 0
@@ -30,16 +31,45 @@ fn updateCaffeineButton() void {
     }
 }
 
+fn acceptInhibit(button sit.Button, cookie u32, problem String) void {
+    sinty.ForgetObjectData(button.Pointer(), "pending")
+    // SAFETY: the retained button identifies the originating activation.
+    unsafe {
+        if pointerAddress(button.Pointer()) != cafButtonAddr {
+            releaseCookie(cookie)
+            return
+        }
+        cafCookie = cookie
+        cafActive = 1
+    }
+    if problem != "" { glib.Warning("Caffeine", problem) }
+    updateCaffeineButton()
+}
+
 fn enableCaffeine() void {
+    // SAFETY: the panel owns the active button on this main loop.
+    unsafe {
+        if cafButtonAddr == 0 return
+        const ptr = pointerFromAddress<*void>(cafButtonAddr)
+        if sinty.ObjectHas(ptr, "pending") return
+        sinty.SetObjectText(ptr, "pending", "yes")
+        requestInhibit(sit.ButtonFrom(ptr, false))
+    }
+}
+
+fn requestInhibit($button sit.Button) void {
     const bus = match sinty.SessionBus() {
         Some(found): found
-        None: { return }
+        None: {
+            acceptInhibit(button, 0, "Session bus unavailable")
+            return
+        }
     }
     var builder = sinty.NewVariantBuilder("r")
-    builder.Add(sinty.VariantText("singularity-caffeine"))
+    builder.Add(sinty.VariantText("dev.sinty.desktop"))
     builder.Add(sinty.VariantUint32(0))
-    builder.Add(sinty.VariantText("User enabled Caffeine"))
-    builder.Add(sinty.VariantUint32(12))
+    builder.Add(sinty.VariantText("Caffeine mode active"))
+    builder.Add(sinty.VariantUint32(8))
     const params = builder.End()
     bus.CallWith(
         "org.gnome.SessionManager",
@@ -48,24 +78,16 @@ fn enableCaffeine() void {
         "Inhibit",
         params,
         0,
-        5000,
-        fn(reply Option<sinty.Variant>, problem String) void {
-            discard problem
-            // SAFETY: single-threaded SIT main loop callback.
-            unsafe {
-                match reply {
-                    Some(found): {
-                        if found.Len() > 0 {
-                            cafCookie = found.At(0).Uint32()
-                            cafActive = 1
-                        }
-                    }
-                    None: {
-                        cafActive = 0
-                    }
+        -1,
+        fn(reply Option<sinty.Variant>, problem String) void capture($button) {
+            var cookie u32 = 0
+            match reply {
+                Some(found): {
+                    if found.Is("(u)") { cookie = found.At(0).Uint32() }
                 }
+                None: {}
             }
-            updateCaffeineButton()
+            acceptInhibit(button, cookie, problem)
         }
     )
 }
@@ -79,6 +101,10 @@ fn disableCaffeine() void {
         cafActive = 0
     }
     updateCaffeineButton()
+    releaseCookie(cookie)
+}
+
+fn releaseCookie(cookie u32) void {
     if cookie == 0 return
     const bus = match sinty.SessionBus() {
         Some(found): found
@@ -91,10 +117,10 @@ fn disableCaffeine() void {
         "Uninhibit",
         sinty.VariantTuple1(sinty.VariantUint32(cookie)),
         0,
-        5000,
+        -1,
         fn(reply Option<sinty.Variant>, problem String) void {
             discard reply
-            discard problem
+            if problem != "" { glib.Warning("Caffeine", problem) }
         }
     )
 }
@@ -180,9 +206,17 @@ extern c fn cafSettingsWidget(
 ) *void as singularity_plugin_caf_settings {
     discard instance
     const label = sit.NewLabel(
-        "Click the panel icon to prevent the screen from sleeping."
+        "Prevents the screen from sleeping when enabled."
     )
-    gobject.Own(label.Pointer(), false)
+    label.SetWrap(true)
+    label.SetHalign(.Start)
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+    box.Append(label)
+    gobject.Own(box.Pointer(), false)
 }
 
 extern c fn cafIfaceInit(

@@ -5,7 +5,9 @@ language 1
 fcs strict
 native_library c
 native_name mpris-dock
+target linux
 source src
+dependency playerart 0.1.0 path ../playerart
 dependency sinty ^0.1.2 registry foundation
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sit ^0.1.4 registry foundation

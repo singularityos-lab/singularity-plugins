@@ -1,266 +1,240 @@
 package singularity.plugin.sensors
 
+import sinty
+import sinty.i18n
+import sinty.numeric
 import sinty.plugins as plugins
+import sinty.system
 import sit
-import sit.glib as glib
-import sit.gobject as gobject
+import sit.gio
+import sit.glib
+import sit.gobject
+import std.collections
 import std.fs
 import std.text
 import texts
 
-export c var snContextAddr usize as singularity_plugin_sn_ctx = 0
-export c var snPanelAddr usize as singularity_plugin_sn_panel = 0
-export c var snLabelAddr usize as singularity_plugin_sn_lbl = 0
-export c var snSidebarAddr usize as singularity_plugin_sn_side = 0
-export c var snSideTextAddr usize as singularity_plugin_sn_stxt = 0
-export c var snTimer u32 as singularity_plugin_sn_timer = 0
-
-fn parseUnsigned(raw String) u64 {
-    var total u64 = 0
-    var started = false
+fn compatible(path String) bool {
+    const bytes = fs.ReadBytesSync(path, 65536) else { return false }
+    const size = bytes.Len() else { return false }
     var i u64 = 0
-    const length = text.ByteLen(raw)
-    while i < length {
-        const b = texts.ByteAt(raw, i)
-        if b >= 48 && b <= 57 {
-            started = true
-            total = total * 10 + u64.From(b - 48)
+    var names = ""
+    while i < size {
+        const c = bytes.At(i) else { break }
+        if c > 0 && c < 128 {
+            names = names + texts.FromCode(c)
         } else {
-            if started break
+            names = names + " "
         }
         i += 1
     }
-    total
+    const lower = glib.Utf8Strdown(names, -1)
+    text.Contains(lower, "cix") || text.Contains(lower, "sky1")
 }
 
-fn readThermalZones() texts.List {
-    var readings = texts.NewList()
-    var reader = match fs.OpenDir("/sys/class/thermal") {
-        Ok(opened): opened
-        Err(_): { return readings }
+// DEVICE-FIX: Sky1 reports its CPU and GPU under the TZ and TZGT zones.
+fn sky1() bool {
+    const nodes = system.DirectoryNames("/sys/bus/acpi/devices")
+    var i = 0
+    while i < nodes.Len() {
+        if text.StartsWith(nodes.At(i), "CIXH") return true
+        i += 1
     }
-    while true {
-        const next = reader.Next() else {
-            break
-        }
-        const entry = match next {
-            Some(found): found
-            None: { break }
-        }
-        if !text.StartsWith(entry, "thermal_zone") continue
-        const base = "/sys/class/thermal/" + entry
-        const rawTemp = fs.ReadTextSync(base + "/temp", 64) else {
-            continue
-        }
-        const kind = fs.ReadTextSync(base + "/type", 128) else {
-            continue
-        }
-        const temp = parseUnsigned(rawTemp)
-        if temp > 0 && temp < 150000 {
-            readings.Append(texts.Trim(kind) + ": " + formatSensorTemp(temp))
-        }
-    }
-    // The readings are already taken; a failed close loses nothing.
-    discard reader.Close()
-    readings
+    compatible("/proc/device-tree/compatible") ||
+        compatible("/sys/firmware/devicetree/base/compatible")
 }
 
-fn readHwmonTemps() texts.List {
-    var readings = texts.NewList()
-    var reader = match fs.OpenDir("/sys/class/hwmon") {
-        Ok(opened): opened
-        Err(_): { return readings }
-    }
-    while true {
-        const next = reader.Next() else {
-            break
-        }
-        const entry = match next {
-            Some(found): found
-            None: { break }
-        }
-        if !text.StartsWith(entry, "hwmon") continue
-        const base = "/sys/class/hwmon/" + entry
-        const chip = fs.ReadTextSync(base + "/name", 128) else {
-            continue
-        }
-        const rawTemp = fs.ReadTextSync(base + "/temp1_input", 64) else {
-            continue
-        }
-        const temp = parseUnsigned(rawTemp)
-        if temp > 0 && temp < 150000 {
-            readings.Append(texts.Trim(chip) + ": " + formatSensorTemp(temp))
-        }
-    }
-    // The readings are already taken; a failed close loses nothing.
-    discard reader.Close()
-    readings
+struct options {
+    frequency bool
+    utilization bool
+    grouped bool
+    seconds u32
 }
 
-fn updateSensors() bool {
-    var readings = readHwmonTemps()
-    if readings.Len() == 0 {
-        readings = readThermalZones()
+fn zone(settings gio.Settings, key String, fallback String) String {
+    if gio.SettingsHasKey(settings, key) {
+        const hint = settings.GetString(key)
+        if hint != "" return hint
     }
-    var shortText = "-- C"
-    if readings.Len() > 0 {
-        const first = readings.At(0)
-        const cut = texts.Cut(first, ": ")
-        if cut.Found {
-            shortText = cut.After + ""
-        } else {
-            shortText = first + ""
+    text.Copy(fallback)
+}
+
+fn feature(settings gio.Settings, key String) bool {
+    !gio.SettingsHasKey(settings, key) || settings.GetBoolean(key)
+}
+
+fn readOptions(&monitor system.SensorMonitor) options {
+    if sky1() {
+        monitor.GpuHint = "TZGT"
+        monitor.CpuHint = "TZ"
+    }
+    var config = options {
+        frequency = true
+        utilization = true
+        grouped = true
+        seconds = 2
+    }
+    const settings = match sinty.SafeSettings("dev.sinty.desktop") {
+        Some(found): $found
+        None: { return config }
+    }
+    if gio.SettingsHasKey(settings, "sensors-interval-seconds") {
+        const interval = settings.GetInt("sensors-interval-seconds")
+        const seconds = u32.From(numeric.MaxInt(1, interval)) else {
+            return config
         }
+        config.seconds = seconds
     }
-    var detail = "No hardware sensors found."
-    if readings.Len() > 0 {
-        detail = texts.Join(readings, "\n")
+    monitor.GpuHint = zone(settings, "sensors-gpu-zone", monitor.GpuHint)
+    monitor.CpuHint = zone(settings, "sensors-cpu-zone", monitor.CpuHint)
+    config.frequency = feature(settings, "sensors-show-frequency")
+    config.utilization = feature(settings, "sensors-show-utilization")
+    config.grouped = feature(settings, "sensors-grouped")
+    config
+}
+
+fn recheck(ptr *void) void {
+    if sinty.ObjectHas(ptr, "stopped") return
+    sinty.EmitObjectEvent(ptr, "sensors-poll")
+}
+
+fn readUsage(
+    &util system.UtilizationMonitor,
+    enabled bool
+) own system.UtilizationRows {
+    if enabled return util.Poll()
+    own system.UtilizationRows {
+        PerCpu = collections.NewQueue<system.UtilizationReading>()
+        Disks = collections.NewQueue<system.UtilizationReading>()
     }
-    // SAFETY: single-threaded SIT main loop updates owned sensor labels.
-    unsafe {
-        if snLabelAddr != 0 {
-            const lbl = sit.LabelFrom(
-                pointerFromAddress<*void>(snLabelAddr),
-                false
-            )
-            lbl.SetLabel(shortText)
-        }
-        if snSideTextAddr != 0 {
-            const slbl = sit.LabelFrom(
-                pointerFromAddress<*void>(snSideTextAddr),
-                false
-            )
-            slbl.SetLabel(detail)
-        }
-    }
-    true
+}
+
+fn pollIndicator(
+    ptr *void,
+    config options,
+    &monitor system.SensorMonitor,
+    &util system.UtilizationMonitor
+) void {
+    monitor.Refresh()
+    var rows = readUsage(&util, config.utilization)
+    const ready = monitor.Available ||
+        (config.utilization && util.MemoryFraction >= 0.0)
+    const panel = sit.BoxFrom(ptr, false)
+    sinty.SetObjectNumber(ptr, "hidden", if ready { 0.0 } else { 1.0 })
+    panel.SetVisible(ready)
+    if !ready return
+    const label = sit.LabelFrom(sinty.ObjectPointer(ptr, "summary"), false)
+    const palette = panelPalette(panel)
+    label.SetMarkup(summary(&monitor, util, config, palette))
+    const pop = sit.PopoverFrom(sinty.ObjectPointer(ptr, "popover"), false)
+    if !pop.GetVisible() return
+    const popup = popupPalette(panel)
+    applyStyle(ptr, palette, popup)
+    details(panel, &monitor, util, &rows, popup.Bg, config.utilization)
+}
+
+fn stopTimer(ptr *void) void {
+    const id = u32.From(sinty.ObjectNumber(ptr, "timer", 0.0)) else { return }
+    if id == 0 return
+    sinty.SetObjectNumber(ptr, "timer", 0.0)
+    // The timer may have been removed while the panel was unmapping.
+    discard glib.SourceRemove(id)
+}
+
+fn startTimer(ptr *void, seconds u32) void {
+    if sinty.ObjectNumber(ptr, "timer", 0.0) != 0.0 return
+    const panel = sit.BoxFrom(ptr, false)
+    const id = glib.TimeoutAddSecondsFull(0, seconds,
+        fn() bool capture($panel) {
+            recheck(panel.Pointer())
+            true
+        })
+    sinty.SetObjectNumber(ptr, "timer", f64.From(id))
+}
+
+fn bindIndicator(panel sit.Box, pop sit.Popover) void {
+    const ptr = panel.Pointer()
+    var monitor = system.NewSensorMonitor()
+    const config = readOptions(&monitor)
+    const seconds = config.seconds
+    const util = system.NewUtilizationMonitor("")
+    const grouped = if config.grouped { 1.0 } else { 0.0 }
+    sinty.SetObjectNumber(ptr, "grouped", grouped)
+    sinty.OnObjectEvent(ptr, "sensors-poll", fn() void
+        capture(ptr, config, var $monitor, var $util) {
+            pollIndicator(ptr, config, &monitor, &util)
+        })
+    watchTheme(ptr)
+    discard pop.ConnectMap(fn() void capture(ptr) {
+        recheck(ptr)
+        schedulePalette(ptr)
+    })
+    discard panel.ConnectMap(fn() void capture(ptr, seconds) {
+        if sinty.ObjectHas(ptr, "stopped") return
+        watchBackground(ptr)
+        startTimer(ptr, seconds)
+    })
+    discard panel.ConnectUnmap(fn() void capture(ptr) {
+        unwatchBackground(ptr)
+        if sinty.ObjectNumber(ptr, "hidden", 0.0) == 0.0 { stopTimer(ptr) }
+    })
+    recheck(ptr)
+    if !panel.GetVisible() || panel.GetMapped() { startTimer(ptr, seconds) }
 }
 
 extern c fn snActivate(
     instance *void,
     context *void
 ) void as singularity_plugin_sn_activate {
-    discard instance
     if isNull(context) return
-    const palette = NewPalette(Color { R = 0.12 G = 0.12 B = 0.12 A = 1.0 })
-    discard palette.Neutral.ToHex()
-    const panelBox = sit.NewBox(.Horizontal, 4)
-    panelBox.AddCssClass("sensors-panel")
-    panelBox.SetValign(.Center)
-    const icon = sit.NewImageFromIconName("sensors-temperature-symbolic")
-    icon.SetPixelSize(16)
-    panelBox.Append(icon)
-    const lbl = sit.NewLabel("-- C")
-    lbl.AddCssClass("caption")
-    panelBox.Append(lbl)
-    const sidebar = sit.NewBox(.Vertical, 6)
-    sidebar.AddCssClass("sensors-sidebar")
-    sidebar.SetMarginBottom(12)
-    const header = sit.NewLabel("Hardware Sensors")
-    header.AddCssClass("caption-heading")
-    header.SetHalign(.Start)
-    sidebar.Append(header)
-    const detail = sit.NewLabel("Reading sensors...")
-    detail.AddCssClass("caption")
-    detail.SetHalign(.Start)
-    detail.SetXalign(0.0)
-    sidebar.Append(detail)
-    // SAFETY: single-threaded SIT main loop owns widgets and poll timer.
-    unsafe {
-        snContextAddr = pointerAddress(gobject.Own(context, false))
-        snPanelAddr = pointerAddress(gobject.Own(panelBox.Pointer(), false))
-        snLabelAddr = pointerAddress(gobject.Own(lbl.Pointer(), false))
-        snSidebarAddr = pointerAddress(gobject.Own(sidebar.Pointer(), false))
-        snSideTextAddr = pointerAddress(gobject.Own(detail.Pointer(), false))
-        discard updateSensors()
-        snTimer = glib.TimeoutAddSecondsFull(0,
-            2,
-            fn() bool {
-                updateSensors()
-            }
-        )
-        const ctx = plugins.PluginContextFrom(context, false)
-        ctx.AddPanelWidget(
-            pointerFromAddress<*void>(snPanelAddr),
-            sit.AlignValue(.End)
-        )
-        ctx.AddSidebarWidget(pointerFromAddress<*void>(snSidebarAddr))
-    }
+    const panel = sit.NewBox(.Horizontal, 0)
+    panel.AddCssClass("sensors-indicator")
+    const label = sit.NewLabel("")
+    label.AddCssClass("sensors-summary")
+    const button = sit.NewMenuButton()
+    button.AddCssClass("flat")
+    button.SetTooltipText(i18n.Tr("Temperatures and CPU clock"))
+    button.SetChild(label)
+    const pop = sit.NewPopover()
+    const scroller = sit.NewScrolledWindow()
+    scroller.SetPolicy(.Never, .Automatic)
+    scroller.SetPropagateNaturalHeight(true)
+    scroller.SetPropagateNaturalWidth(true)
+    pop.SetChild(scroller)
+    button.SetPopover(pop)
+    panel.Append(button)
+    const ptr = panel.Pointer()
+    sinty.SetObjectReference(instance, "panel", ptr)
+    sinty.SetObjectReference(instance, "context", context)
+    sinty.SetObjectPointer(ptr, "summary", label.Pointer())
+    sinty.SetObjectPointer(ptr, "scroller", scroller.Pointer())
+    sinty.SetObjectPointer(ptr, "popover", pop.Pointer())
+    installStyle(panel)
+    bindIndicator(panel, pop)
+    plugins.PluginContextFrom(context, false).AddPanelWidget(ptr,
+        sit.AlignValue(.End))
 }
 
 extern c fn snDeactivate(
     instance *void
 ) void as singularity_plugin_sn_deactivate {
-    discard instance
-    snReleasePanel()
-    snReleaseSidebar()
-    // SAFETY: single-threaded SIT main loop stops timer and unrefs handles.
-    unsafe {
-        if snTimer != 0 {
-            discard glib.SourceRemove(snTimer)
-            snTimer = 0
-        }
-        if snLabelAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(snLabelAddr))
-            snLabelAddr = 0
-        }
-        if snSideTextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(snSideTextAddr))
-            snSideTextAddr = 0
-        }
-        if snContextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(snContextAddr))
-            snContextAddr = 0
-        }
-    }
-}
-
-fn snReleasePanel() void {
-    // SAFETY: single-threaded SIT main loop removes and unrefs the widget.
-    unsafe {
-        if snPanelAddr == 0 return
-        const pPtr = pointerFromAddress<*void>(snPanelAddr)
-        if snContextAddr != 0 {
-            const ctx = plugins.PluginContextFrom(
-                pointerFromAddress<*void>(snContextAddr),
-                false
-            )
-            ctx.RemovePanelWidget(pPtr)
-        }
-        gobject.Unref(pPtr)
-        snPanelAddr = 0
-    }
-}
-
-fn snReleaseSidebar() void {
-    // SAFETY: single-threaded SIT main loop removes and unrefs the widget.
-    unsafe {
-        if snSidebarAddr == 0 return
-        const sPtr = pointerFromAddress<*void>(snSidebarAddr)
-        if snContextAddr != 0 {
-            const ctx = plugins.PluginContextFrom(
-                pointerFromAddress<*void>(snContextAddr),
-                false
-            )
-            ctx.RemoveSidebarWidget(sPtr)
-        }
-        gobject.Unref(sPtr)
-        snSidebarAddr = 0
-    }
+    const ptr = sinty.ObjectPointer(instance, "panel")
+    if isNull(ptr) return
+    sinty.SetObjectText(ptr, "stopped", "1")
+    stopTimer(ptr)
+    stopPalette(ptr)
+    removeStyle(sit.BoxFrom(ptr, false))
+    const context = sinty.ObjectPointer(instance, "context")
+    plugins.PluginContextFrom(context, false).RemovePanelWidget(ptr)
+    sinty.ForgetObjectData(instance, "panel")
+    sinty.ForgetObjectData(instance, "context")
 }
 
 extern c fn snSettingsWidget(
     instance *void
 ) *void as singularity_plugin_sn_settings {
     discard instance
-    const box = sit.NewBox(.Vertical, 8)
-    const lbl = sit.NewLabel(
-        "Displays hardware temperature sensors in the panel and sidebar."
-    )
-    lbl.SetWrap(true)
-    lbl.SetXalign(0.0)
-    box.Append(lbl)
-    gobject.Own(box.Pointer(), false)
+    sinty.NullObjectPointer()
 }
 
 extern c fn snIfaceInit(

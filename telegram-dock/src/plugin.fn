@@ -1,205 +1,25 @@
 package singularity.plugin.telegram_dock
 
+import sinty
 import sinty.plugins as plugins
 import sit
-import sit.gio as gio
+import sit.display
 import sit.glib as glib
 import sit.gobject as gobject
 import std.format
 import std.text
-import texts
 
 export c var tgContextAddr usize as singularity_plugin_tg_ctx = 0
 export c var tgExtAddr usize as singularity_plugin_tg_ext = 0
 export c var tgNotifHandler u64 as singularity_plugin_tg_notif = 0
 export c var tgClosedHandler u64 as singularity_plugin_tg_closed = 0
-export c var tgChatsAddr usize as singularity_plugin_tg_chats = 0
-
-fn tgMaxChatsPerApp() i32 {
-    5
-}
-
-fn tgReadChats() String {
-    // SAFETY: tgChatsAddr holds a g_strdup'd TSV list or 0 on the main loop.
-    unsafe {
-        if tgChatsAddr == 0 return ""
-        return glib.TextFromPointer(pointerFromAddress<*const u8>(tgChatsAddr))
-    }
-}
-
-fn tgWriteChats(data String) void {
-    // SAFETY: single-threaded SIT main loop updates state and notifies dock.
-    unsafe {
-        if tgChatsAddr != 0 {
-            plugins.FreeMemory(pointerFromAddress<*void>(tgChatsAddr))
-        }
-        tgChatsAddr = pointerAddress(plugins.DupCText(data))
-        if tgExtAddr != 0 {
-            plugins.EmitStringSignal(
-                pointerFromAddress<*void>(tgExtAddr),
-                "changed",
-                ""
-            )
-        }
-    }
-}
-
-fn tgNormalize(id String) String {
-    glib.Utf8Strdown(id, -1)
-}
-
-fn tgAppMatches(stored String, appId String) bool {
-    const a = tgNormalize(stored)
-    const b = tgNormalize(appId)
-    if a == b return true
-    const bNoDesktop = texts.Replace(b, ".desktop", "")
-    a == bNoDesktop || text.Contains(bNoDesktop, a) ||
-        text.Contains(a, bNoDesktop)
-}
-
-fn tgParseInt(value String) i32 {
-    var total i32 = 0
-    var i u64 = 0
-    const length = text.ByteLen(value)
-    while i < length {
-        const b = texts.ByteAt(value, i)
-        if b < 48 || b > 57 break
-        const d = i32.From(b - 48) else {
-            break
-        }
-        total = total * 10 + d
-        i += 1
-    }
-    total
-}
-
-// Records an incoming chat notification for a messaging app.
-fn RecordChatMessage(
-    appId String,
-    notifId u32,
-    sender String,
-    body String
-) void {
-    const key = tgNormalize(appId)
-    if key == "" || sender == "" return
-    const safeSender = texts.Replace(
-        texts.Replace(sender, "\t", " "),
-        "\n",
-        " "
-    )
-    const safeBody = texts.Replace(texts.Replace(body, "\t", " "), "\n", " ")
-    const lines = texts.Split(tgReadChats(), 10)
-    var out = ""
-    var unread i32 = 1
-    var appCount i32 = 0
-    var i = 0
-    while i < lines.Len() {
-        const line = lines.At(i)
-        i += 1
-        if line == "" continue
-        const p1 = texts.Cut(line, "\t")
-        const p2 = texts.Cut(p1.After, "\t")
-        const p3 = texts.Cut(p2.After, "\t")
-        const p4 = texts.Cut(p3.After, "\t")
-        if p1.Before == key && p2.Before == safeSender {
-            unread = tgParseInt(p3.Before) + 1
-            continue
-        }
-        if p1.Before == key {
-            appCount += 1
-            if appCount >= tgMaxChatsPerApp() continue
-        }
-        out += line + "\n"
-    }
-    out += key + "\t" + safeSender + "\t" + format.I32(unread) + "\t" +
-        format.U32(notifId) + "\t" + safeBody + "\n"
-    tgWriteChats(out)
-}
-
-// Drops a notification bubble when dismissed by the user or client.
-fn DismissChatNotification(notifId u32, reason u32) void {
-    if reason == 1 return
-    const target = format.U32(notifId)
-    const lines = texts.Split(tgReadChats(), 10)
-    var out = ""
-    var changed = false
-    var i = 0
-    while i < lines.Len() {
-        const line = lines.At(i)
-        i += 1
-        if line == "" continue
-        const p1 = texts.Cut(line, "\t")
-        const p2 = texts.Cut(p1.After, "\t")
-        const p3 = texts.Cut(p2.After, "\t")
-        const p4 = texts.Cut(p3.After, "\t")
-        if p4.Before == target {
-            changed = true
-            continue
-        }
-        out += line + "\n"
-    }
-    if changed {
-        tgWriteChats(out)
-    }
-}
-
-fn tgDismissChat(appKey String, sender String, notifId u32) void {
-    const lines = texts.Split(tgReadChats(), 10)
-    var out = ""
-    var i = 0
-    while i < lines.Len() {
-        const line = lines.At(i)
-        i += 1
-        if line == "" continue
-        const p1 = texts.Cut(line, "\t")
-        const p2 = texts.Cut(p1.After, "\t")
-        if p1.Before == appKey && p2.Before == sender continue
-        out += line + "\n"
-    }
-    tgWriteChats(out)
-    if notifId != 0 {
-        // SAFETY: tgContextAddr stays valid until deactivate.
-        unsafe {
-            if tgContextAddr != 0 {
-                const ctx = plugins.PluginContextFrom(
-                    pointerFromAddress<*void>(tgContextAddr),
-                    false
-                )
-                ctx.DismissNotification(notifId)
-            }
-        }
-    }
-}
-
-fn tgChatsForApp(appId String) texts.List {
-    var result = texts.NewList()
-    const lines = texts.Split(tgReadChats(), 10)
-    var i = 0
-    while i < lines.Len() {
-        const line = lines.At(i)
-        i += 1
-        if line == "" continue
-        const p1 = texts.Cut(line, "\t")
-        if p1.Found && tgAppMatches(p1.Before, appId) {
-            result.Append(line + "")
-        }
-    }
-    result
-}
 
 extern c fn tgMatches(
     instance *void,
     appId *const u8
 ) i32 as singularity_plugin_tg_matches {
-    discard instance
-    var id = ""
-    // SAFETY: appId is a borrowed NUL-terminated string or null.
-    unsafe {
-        if !isNull(appId) {
-            id = glib.TextFromPointer(appId)
-        }
-    }
-    if tgChatsForApp(id).Len() > 0 return 1
+    const id = glib.TextFromPointer(appId)
+    if chatKey(chatStore(instance), id) != "" return 1
     0
 }
 
@@ -215,60 +35,77 @@ extern c fn tgIconOverride(
     }
 }
 
+fn avatar(path String) sit.Image {
+    const img = sit.NewImageFromIconName("avatar-default-symbolic")
+    img.SetPixelSize(28)
+    img.AddCssClass("telegram-avatar")
+    const localPath = if text.StartsWith(path, "file://") {
+        sinty.PathFromUri(path)
+    } else { text.Copy(path) }
+    if localPath != "" {
+        match display.NewTextureFromFilename(localPath) {
+            Ok(texture): {
+                img.SetFromPaintable(texture)
+                img.SetOverflow(.Hidden)
+                return $img
+            }
+            Err(_): {}
+        }
+    }
+    img.AddCssClass("telegram-avatar-fallback")
+    img
+}
+
+fn bubble(row sinty.Variant) sit.Button {
+    const btn = sit.NewButton()
+    btn.SetHasFrame(false)
+    btn.AddCssClass("dock-suffix-bubble")
+    btn.AddCssClass("telegram-avatar-bubble")
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(avatar(row.LookupText("avatar", "")))
+    const count = liveIds(row).Len()
+    if count > 1 {
+        const label = if count > 99 { "99+" } else { format.I32(count) }
+        const badge = sit.NewLabel(label)
+        badge.AddCssClass("dock-suffix-badge")
+        badge.AddCssClass("telegram-unread-badge")
+        badge.SetHalign(.End)
+        badge.SetValign(.Start)
+        badge.SetCanTarget(false)
+        overlay.AddOverlay(badge)
+    }
+    btn.SetChild(overlay)
+    const sender = row.LookupText("sender", "")
+    const app = row.LookupText("app", "")
+    btn.SetTooltipText(sender + ": " + row.LookupText("body", ""))
+    discard btn.ConnectClicked(fn() void capture($app, $sender) {
+        openChat(app, sender)
+    })
+    btn
+}
+
 extern c fn tgSuffixWidget(
     instance *void,
     appId *const u8
 ) *void as singularity_plugin_tg_suffix {
-    discard instance
-    var id = ""
-    // SAFETY: appId is a borrowed NUL-terminated string or null.
-    unsafe {
-        if !isNull(appId) {
-            id = glib.TextFromPointer(appId)
-        }
-    }
-    const chats = tgChatsForApp(id)
-    if chats.Len() == 0 {
-        // SAFETY: null means no chat bubbles for this app.
-        unsafe {
-            return null<*void>()
-        }
-    }
+    const id = glib.TextFromPointer(appId)
+    const all = chatStore(instance)
+    const key = chatKey(all, id)
+    if key == "" return sinty.NullObjectPointer()
+    expire(instance, key, all)
+    const rows = chatStore(instance)
     const box = sit.NewBox(.Horizontal, 4)
     box.SetValign(.Center)
-    box.AddCssClass("dock-messaging-bubbles")
     var i = 0
-    while i < chats.Len() {
-        const line = chats.At(i)
+    var empty = true
+    while i < rows.Len() {
+        const row = rows.At(i)
         i += 1
-        const p1 = texts.Cut(line, "\t")
-        const p2 = texts.Cut(p1.After, "\t")
-        const p3 = texts.Cut(p2.After, "\t")
-        const p4 = texts.Cut(p3.After, "\t")
-        const appKey = p1.Before + ""
-        const sender = p2.Before + ""
-        const unread = p3.Before + ""
-        const notifId = u32.From(tgParseInt(p4.Before)) else {
-            continue
-        }
-        const btn = sit.NewButton()
-        btn.SetHasFrame(false)
-        btn.AddCssClass("dock-chat-bubble")
-        var labelText = sender + ""
-        if unread != "1" && unread != "0" {
-            labelText = sender + " (" + unread + ")"
-        }
-        const lbl = sit.NewLabel(labelText)
-        lbl.AddCssClass("caption")
-        btn.SetChild(lbl)
-        btn.SetTooltipText(sender + ": " + p4.After)
-        discard btn.ConnectClicked(
-            fn() void capture($appKey, $sender, notifId) {
-                tgDismissChat(appKey, sender, notifId)
-            }
-        )
-        box.Append(btn)
+        if row.LookupText("app", "") != key continue
+        box.Append(bubble(row))
+        empty = false
     }
+    if empty return sinty.NullObjectPointer()
     gobject.Own(box.Pointer(), false)
 }
 
@@ -320,29 +157,16 @@ extern c fn tgOnNotifReceived(
     userData *void
 ) void as singularity_plugin_tg_on_received {
     discard instance
-    discard icon
     discard userData
-    var app = ""
-    var sum = ""
-    var msg = ""
-    // SAFETY: signal arguments are borrowed NUL-terminated C strings or null.
-    unsafe {
-        if !isNull(appName) {
-            app = glib.TextFromPointer(appName)
-        }
-        if !isNull(summary) {
-            sum = glib.TextFromPointer(summary)
-        }
-        if !isNull(body) {
-            msg = glib.TextFromPointer(body)
-        }
-    }
-    if app == "" || sum == "" return
-    const desktopId = app + ".desktop"
-    match gio.DesktopAppInfoNewFromFilename(desktopId) {
-        Some(_): RecordChatMessage(app, id, sum, msg)
-        None: RecordChatMessage(app, id, sum, msg)
-    }
+    const ext = chatExtension()
+    if isNull(ext) return
+    const app = glib.TextFromPointer(appName)
+    const key = messagingApp(ext, app)
+    if key == "" return
+    const title = glib.TextFromPointer(summary)
+    const sender = if title == "" { text.Copy(app) } else { text.Copy(title) }
+    appendChat(key, id, sender, glib.TextFromPointer(body),
+        glib.TextFromPointer(icon))
 }
 
 extern c fn tgActivate(
@@ -418,10 +242,6 @@ extern c fn tgDeactivate(
             }
             gobject.Unref(ePtr)
             tgExtAddr = 0
-        }
-        if tgChatsAddr != 0 {
-            plugins.FreeMemory(pointerFromAddress<*void>(tgChatsAddr))
-            tgChatsAddr = 0
         }
         if tgContextAddr != 0 {
             gobject.Unref(pointerFromAddress<*void>(tgContextAddr))

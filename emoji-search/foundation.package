@@ -5,6 +5,7 @@ language 1
 fcs strict
 native_library c
 native_name emoji-search
+target linux
 source src
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sit.display ^0.1.4 registry foundation

@@ -5,7 +5,12 @@ language 1
 fcs strict
 native_library c
 native_name wallpapers-bing
+target linux
 source src
+dependency texts ^0.1.13 registry foundation
+dependency sinty ^0.1.22 registry foundation
+dependency sinty.collections ^0.1.1 registry foundation
+dependency sit.gio ^0.1.17 registry foundation
 dependency sinty.i18n ^0.1.2 registry foundation
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sit ^0.1.4 registry foundation

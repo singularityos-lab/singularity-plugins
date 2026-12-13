@@ -1,11 +1,15 @@
 package singularity.plugin.disk_usage
 
+import reals
+import sinty
+import sinty.numeric
+import sinty.system
 import sinty.plugins as plugins
 import sit
 import sit.gio as gio
 import sit.glib as glib
 import sit.gobject as gobject
-import std.format
+import std.text
 import std.fs
 import texts
 
@@ -21,98 +25,84 @@ export c var duBar1Addr usize as singularity_plugin_du_b1 = 0
 export c var duBar2Addr usize as singularity_plugin_du_b2 = 0
 
 fn formatBytes(bytes u64) String {
-    const gb u64 = 1073741824
-    const mb u64 = 1048576
-    if bytes >= gb {
-        const whole = bytes / gb
-        const tenths = ((bytes % gb) * 10) / gb
-        return format.U64(whole) + "." + format.U64(tenths) + " GB"
-    }
-    if bytes >= mb {
-        const whole = bytes / mb
-        const tenths = ((bytes % mb) * 10) / mb
-        return format.U64(whole) + "." + format.U64(tenths) + " MB"
-    }
-    format.U64(bytes / 1024) + " KB"
+    const value = reals.OfUnsigned(bytes)
+    if bytes >= 1073741824 return numeric.Fixed(value / 1073741824.0, 1) + " GB"
+    if bytes >= 1048576 return numeric.Fixed(value / 1048576.0, 1) + " MB"
+    numeric.Fixed(value / 1024.0, 0) + " KB"
 }
 
-fn isDir(path String) bool {
-    const ok = fs.IsDirectory(path) else {
-        return false
+// A bind mount has a distinct mount ID but keeps its filesystem device.
+fn mountDevice(lines texts.List, path String) String {
+    const resolved = fs.Canonicalize(path + "/.") else { return "" }
+    var length u64 = 0
+    var device = ""
+    var i = 0
+    while i < lines.Len() {
+        const fields = texts.Fields(lines.At(i))
+        i += 1
+        if fields.Len() < 6 continue
+        const base = system.UnescapeMountPath(fields.At(4))
+        if text.ByteLen(base) < length continue
+        if base != "/" && base != resolved &&
+            !text.StartsWith(resolved, base + "/") { continue }
+        length = text.ByteLen(base)
+        device = text.Copy(fields.At(2))
     }
-    ok
+    device
 }
 
 fn collectMounts() texts.List {
     var mounts = texts.NewList()
-    const home = glib.GetHomeDir()
     mounts.Append("/")
-    if home != "" && home != "/" && isDir(home) {
-        const rootInfo = gio.ReadFilesystemUsage("/")
-        const homeInfo = gio.ReadFilesystemUsage(home)
-        match rootInfo {
-            Some(r): match homeInfo {
-                Some(h): {
-                    if h.Size != r.Size || h.Used != r.Used {
-                        mounts.Append(home + "")
-                    }
-                }
-                None: {}
-            }
-            None: {
-                mounts.Append(home + "")
-            }
-        }
-    }
-    if home != "/home" && isDir("/home") && !mounts.Contains("/home") {
-        const rootInfo = gio.ReadFilesystemUsage("/")
-        const homeInfo = gio.ReadFilesystemUsage("/home")
-        match rootInfo {
-            Some(r): match homeInfo {
-                Some(h): {
-                    if h.Size != r.Size || h.Used != r.Used {
-                        mounts.Append("/home")
-                    }
-                }
-                None: {}
-            }
-            None: {}
+    const lines = texts.Lines(system.WholeFile("/proc/self/mountinfo"))
+    const root = mountDevice(lines, "/")
+    for path in [glib.GetHomeDir(), "/home"] {
+        if path == "" || mounts.Contains(path) continue
+        const directory = fs.IsDirectory(path) else { continue }
+        if directory && mountDevice(lines, path) != root {
+            mounts.Append(text.Copy(path))
         }
     }
     mounts
 }
 
+fn showUsage(
+    lbl sit.Label,
+    bar sit.ProgressBar,
+    usage gio.FilesystemUsage
+) void {
+    var used u64 = 0
+    if usage.Size > usage.Free { used = usage.Size - usage.Free }
+    var fraction = 0.0
+    if usage.Size > 0 {
+        fraction = reals.OfUnsigned(used) / reals.OfUnsigned(usage.Size)
+    }
+    lbl.SetLabel(formatBytes(used) + " / " + formatBytes(usage.Size))
+    bar.SetFraction(fraction)
+}
+
 fn updateRow(mountPath String, sizeAddr usize, barAddr usize) void {
     if sizeAddr == 0 || barAddr == 0 return
-    const usage = match gio.ReadFilesystemUsage(mountPath) {
-        Some(found): found
-        None: { return }
-    }
-    const used = usage.Used
-    var fraction f64 = 0.0
-    if usage.Size > 0 {
-        const part = f64.From(used) else {
-            return
-        }
-        const whole = f64.From(usage.Size) else {
-            return
-        }
-        fraction = part / whole
-    }
-    // SAFETY: size and bar widgets stay owned until deactivate.
+    // SAFETY: retain the row widgets until the main loop receives the result.
     unsafe {
         const lbl = sit.LabelFrom(pointerFromAddress<*void>(sizeAddr), false)
-        lbl.SetLabel(formatBytes(used) + " / " + formatBytes(usage.Size))
         const bar = sit.ProgressBarFrom(
-            pointerFromAddress<*void>(barAddr),
-            false
-        )
-        bar.SetFraction(fraction)
+            pointerFromAddress<*void>(barAddr), false)
+        const path = text.Copy(mountPath)
+        discard sinty.RunWithResult<Option<gio.FilesystemUsage>>(
+            fn() Option<gio.FilesystemUsage> capture($path) {
+                gio.ReadFilesystemUsage(path)
+            },
+            fn(result Option<gio.FilesystemUsage>) void capture($lbl, $bar) {
+                match result {
+                    Some(usage): showUsage(lbl, bar, usage)
+                    None: {}
+                }
+            })
     }
 }
 
-fn refreshDiskUsage() void {
-    const mounts = collectMounts()
+fn refreshDiskUsage(mounts texts.List) void {
     // SAFETY: single-threaded SIT main loop updates owned row widgets.
     unsafe {
         if duCount >= 1 && mounts.Len() >= 1 {
@@ -209,11 +199,11 @@ extern c fn duActivate(
         duCount = count
         duContextAddr = pointerAddress(gobject.Own(context, false))
         duWidgetAddr = pointerAddress(gobject.Own(sidebar.Pointer(), false))
-        refreshDiskUsage()
+        refreshDiskUsage(mounts)
         duTimer = glib.TimeoutAddSecondsFull(0,
             30,
-            fn() bool {
-                refreshDiskUsage()
+            fn() bool capture($mounts) {
+                refreshDiskUsage(mounts)
                 true
             }
         )

@@ -5,7 +5,12 @@ language 1
 fcs strict
 native_library c
 native_name disk-usage
+target linux
 source src
+dependency reals ^0.1.4 registry foundation
+dependency sinty ^0.1.22 registry foundation
+dependency sinty.numeric ^0.1.2 registry foundation
+dependency sinty.system ^0.1.10 registry foundation
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sit ^0.1.4 registry foundation
 dependency sit.gio ^0.1.5 registry foundation

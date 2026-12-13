@@ -1,8 +1,10 @@
 package singularity.plugin.media_controls
 
+import playerart
 import sinty
 import sinty.plugins as plugins
 import sit
+import sit.display as display
 import sit.glib as glib
 import sit.gobject as gobject
 import std.text
@@ -16,6 +18,21 @@ export c var mcPlayerAddr usize as singularity_plugin_mc_player = 0
 export c var mcPlaying i32 as singularity_plugin_mc_playing = 0
 export c var mcSubProps u32 as singularity_plugin_mc_sub_props = 0
 export c var mcSubNames u32 as singularity_plugin_mc_sub_names = 0
+
+export c var mcSerial u64 as singularity_plugin_mc_serial = 0
+
+fn mcAdvance() u64 {
+    // SAFETY: only the main loop dispatches player and metadata events.
+    unsafe {
+        mcSerial += 1
+        return mcSerial
+    }
+}
+
+fn mcCurrent(serial u64) bool {
+    // SAFETY: deactivation invalidates outstanding D-Bus replies.
+    unsafe { return mcSerial == serial && mcContextAddr != 0 }
+}
 
 fn mcActivePlayer() String {
     // SAFETY: mcPlayerAddr holds a g_strdup'd string or 0 on the main loop.
@@ -71,17 +88,24 @@ fn mcTrackText(title String, artist String) String {
 }
 
 fn mcShowCover(img sit.Image, artUrl String) void {
-    var path = ""
-    if text.StartsWith(artUrl, "file://") {
-        path = sinty.PathFromUri(artUrl)
+    if artUrl != "" && sinty.ObjectText(img.Pointer(), "url") == artUrl {
+        return
     }
-    if path == "" {
-        img.SetFromIconName("audio-x-generic-symbolic")
-    }
-    if path != "" {
-        img.SetFromFile(path)
-    }
+    sinty.SetObjectText(img.Pointer(), "url", artUrl)
+    img.SetFromIconName("audio-x-generic-symbolic")
     img.SetPixelSize(20)
+    if artUrl == "" return
+    const target = sit.ImageFrom(img.Pointer(), false)
+    const source = text.Copy(artUrl)
+    const queued = playerart.Load(artUrl, 5,
+        fn(result Option<display.Texture>) void capture($target, $source) {
+            if sinty.ObjectText(target.Pointer(), "url") != source return
+            match result {
+                Some(tex): target.SetFromPaintable(tex)
+                None: sinty.ForgetObjectData(target.Pointer(), "url")
+            }
+        })
+    if !queued { sinty.ForgetObjectData(img.Pointer(), "url") }
 }
 
 fn mcShowPlaying(playing bool) void {
@@ -125,7 +149,55 @@ fn mcUpdateUi(playing bool, title String, artist String, artUrl String) void {
     }
 }
 
+fn mcSwitch(name String) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): $found
+        None: { return }
+    }
+    mcSetActivePlayer(name)
+    // SAFETY: the previous subscription is released on each switch.
+    unsafe {
+        if mcSubProps != 0 {
+            bus.Unsubscribe(mcSubProps)
+            mcSubProps = 0
+        }
+        if name == "" {
+            mcUpdateUi(false, "", "", "")
+            return
+        }
+        mcSubProps = bus.Subscribe(name, "org.freedesktop.DBus.Properties",
+            "PropertiesChanged", "/org/mpris/MediaPlayer2", "",
+            fn(sender String, args sinty.Variant) void {
+                discard sender
+                discard args
+                const player = mcActivePlayer()
+                if player != "" { mcFetchMetadata(player) }
+            })
+    }
+    mcFetchMetadata(name)
+}
+
+fn mcNameChanged(args sinty.Variant) void {
+    if !args.Is("(sss)") return
+    const name = args.At(0).Text()
+    if !text.StartsWith(name, "org.mpris.MediaPlayer2.") return
+    const current = mcActivePlayer()
+    if args.At(2).Text() == "" {
+        if name == current {
+            mcSwitch("")
+            mcRefreshPlayers()
+        }
+        return
+    }
+    // SAFETY: the playback state is confined to the main loop.
+    unsafe {
+        if name != current && current != "" && mcPlaying != 0 return
+    }
+    mcSwitch(name)
+}
+
 fn mcFetchMetadata(player String) void {
+    const serial = mcAdvance()
     const bus = match sinty.SessionBus() {
         Some(found): found
         None: { return }
@@ -138,8 +210,9 @@ fn mcFetchMetadata(player String) void {
         sinty.VariantTuple1(sinty.VariantText("org.mpris.MediaPlayer2.Player")),
         0,
         2000,
-        fn(reply Option<sinty.Variant>, problem String) void {
+        fn(reply Option<sinty.Variant>, problem String) void capture(serial) {
             discard problem
+            if !mcCurrent(serial) return
             match reply {
                 Some(found): {
                     if found.Len() == 0 {
@@ -176,6 +249,7 @@ fn mcFetchMetadata(player String) void {
 }
 
 fn mcRefreshPlayers() void {
+    const serial = mcAdvance()
     const bus = match sinty.SessionBus() {
         Some(found): found
         None: { return }
@@ -188,8 +262,9 @@ fn mcRefreshPlayers() void {
         sinty.VariantTuple0(),
         0,
         2000,
-        fn(reply Option<sinty.Variant>, problem String) void {
+        fn(reply Option<sinty.Variant>, problem String) void capture(serial) {
             discard problem
+            if !mcCurrent(serial) return
             match reply {
                 Some(found): {
                     if found.Len() == 0 return
@@ -211,17 +286,9 @@ fn mcRefreshPlayers() void {
                             picked = name + ""
                         }
                     }
-                    mcSetActivePlayer(picked)
-                    if picked == "" {
-                        mcUpdateUi(false, "", "", "")
-                        return
-                    }
-                    mcFetchMetadata(picked)
+                    mcSwitch(picked)
                 }
-                None: {
-                    mcSetActivePlayer("")
-                    mcUpdateUi(false, "", "", "")
-                }
+                None: mcSwitch("")
             }
         }
     )
@@ -291,18 +358,6 @@ extern c fn mcActivate(
         )
         match sinty.SessionBus() {
             Some(bus): {
-                mcSubProps = bus.Subscribe(
-                    "",
-                    "org.freedesktop.DBus.Properties",
-                    "PropertiesChanged",
-                    "/org/mpris/MediaPlayer2",
-                    "",
-                    fn(sender String, args sinty.Variant) void {
-                        discard sender
-                        discard args
-                        mcRefreshPlayers()
-                    }
-                )
                 mcSubNames = bus.Subscribe(
                     "org.freedesktop.DBus",
                     "org.freedesktop.DBus",
@@ -311,12 +366,7 @@ extern c fn mcActivate(
                     "",
                     fn(sender String, args sinty.Variant) void {
                         discard sender
-                        if args.Len() > 0 && text.StartsWith(
-                            args.At(0).Text(),
-                            "org.mpris.MediaPlayer2."
-                        ) {
-                            mcRefreshPlayers()
-                        }
+                        mcNameChanged(args)
                     }
                 )
                 mcRefreshPlayers()
@@ -330,6 +380,7 @@ extern c fn mcDeactivate(
     instance *void
 ) void as singularity_plugin_mc_deactivate {
     discard instance
+    discard mcAdvance()
     // SAFETY: single-threaded SIT main loop unsubscribes and unrefs handles.
     unsafe {
         match sinty.SessionBus() {

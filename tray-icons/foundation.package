@@ -5,6 +5,7 @@ language 1
 fcs strict
 native_library c
 native_name tray-icons
+target linux
 source src
 dependency sinty ^0.1.2 registry foundation
 dependency sinty.plugins ^0.2.0 registry foundation
@@ -12,3 +13,5 @@ dependency sit ^0.1.4 registry foundation
 dependency sit.glib ^0.1.7 registry foundation
 dependency sit.gobject ^0.1.5 registry foundation
 dependency texts ^0.1.13 registry foundation
+dependency sit.display ^0.1.4 registry foundation
+dependency sinty.numeric ^0.1.2 registry foundation

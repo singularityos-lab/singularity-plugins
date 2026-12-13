@@ -1,0 +1,146 @@
+package singularity.plugin.wallpapers_ocs
+
+import sinty
+import sinty.i18n
+import sit.gio
+import std.text
+import texts
+
+fn ocsHelper() sinty.WallpaperHelperProvider {
+    sinty.NewWallpaperHelperProvider("singularity-wallpaper-ocs")
+}
+
+fn ocsChoices(
+    index String,
+    cancel Option<gio.Cancellable>,
+    done sinty.WallpaperChoicesReply
+) void {
+    discard index
+    const helper = ocsHelper()
+    var args = texts.NewList()
+    args.Append(helper.Helper + "")
+    args.Append("index")
+    helper.Command(args, cancel, 90, false, .None,
+        fn(reply Result<String, String>) void capture(done) {
+            const data = match reply {
+                Ok(value): text.Copy(value)
+                Err(message): { done.Reject(message) return }
+            }
+            match sinty.WallpaperOcsCategories(data, "ocs") {
+                Ok(choices): { done.Resolve($choices) }
+                Err(problem): { done.Reject(problem.Message) }
+            }
+        })
+}
+
+fn ocsResponse(
+    data String,
+    network String,
+    category String,
+    done sinty.WallpaperBrowseReply
+) void {
+    const items = sinty.WallpaperOcsItems(data, network, category)
+    else problem {
+        done.Reject(problem.Message)
+        return
+    }
+    var result = sinty.NewWallpaperProviderResult()
+    result.Items = $items
+    var i = 0
+    while i < result.Items.Len() {
+        var item = result.Items.Take(i)
+        item.OwnerId = "ocs"
+        result.Items.Put(i, $item)
+        i += 1
+    }
+    var doc = match sinty.WallpaperOcsDocument(data, true) {
+        Ok(value): $value
+        Err(problem): { done.Reject(problem.Message) return }
+    }
+    match doc.Take("failed_networks") {
+        Some(node): {
+            match node {
+                Array(list): {
+                    if list.Len() > 0 {
+                        result.Warning = "Some OCS networks " +
+                            "could not be reached."
+                    }
+                }
+                _: {}
+            }
+        }
+        None: {}
+    }
+    match doc.Take("stale") {
+        Some(node): {
+            result.Stale = match node { Bool(flag): flag _: false }
+        }
+        None: {}
+    }
+    if result.Stale {
+        result.Warning = "Using cached OCS results after refresh failure."
+    }
+    done.Resolve($result)
+}
+
+fn ocsBrowse(
+    category String,
+    query String,
+    page i32,
+    refresh bool,
+    cancel Option<gio.Cancellable>,
+    done sinty.WallpaperBrowseReply
+) void {
+    discard query
+    discard page
+    const parts = texts.Cut(category, ":")
+    const network = text.Copy(parts.Before)
+    const id = text.Copy(parts.After)
+    if !parts.Found || !sinty.WallpaperOcsProviderId(network) ||
+        !sinty.WallpaperOcsNumericId(id) {
+        done.Reject("Invalid aggregate OCS category identity")
+        return
+    }
+    const helper = ocsHelper()
+    var args = texts.NewList()
+    args.Append(helper.Helper + "")
+    args.Append("browse")
+    args.Append(text.Copy(network))
+    args.Append(text.Copy(id))
+    args.Append("--pages")
+    args.Append("1")
+    args.Append("--page-size")
+    args.Append("100")
+    helper.Command(args, cancel, 60, refresh, .None,
+        fn(reply Result<String, String>) void capture(done, $network, $id) {
+            match reply {
+                Ok(data): { ocsResponse(data, network, id, done) }
+                Err(message): { done.Reject(message) }
+            }
+        })
+}
+
+fn ocsImport(
+    item sinty.WallpaperItem,
+    cancel Option<gio.Cancellable>,
+    done sinty.WallpaperImportReply
+) void {
+    const helper = ocsHelper()
+    var args = texts.NewList()
+    args.Append(helper.Helper + "")
+    args.Append("import")
+    args.Append(text.Copy(item.ProviderId))
+    args.Append(text.Copy(item.Id))
+    helper.Command(args, cancel, 600, false, .None,
+        fn(reply Result<String, String>) void capture(done) {
+            match reply {
+                Ok(path): { done.Resolve(path) }
+                Err(message): { done.Reject(message) }
+            }
+        })
+}
+
+fn ocsProvider() sinty.WallpaperProvider {
+    sinty.NewWallpaperProvider("ocs", i18n.Tr("OCS Network"), false, false,
+        ocsChoices, ocsBrowse, ocsImport)
+}

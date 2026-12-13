@@ -1,5 +1,6 @@
 package singularity.plugin.tailscale
 
+import sinty
 import sinty.json as sjson
 import sinty.plugins as plugins
 import sinty.system as system
@@ -59,21 +60,49 @@ fn tsObjText(&obj tree.Object, key String) String {
 }
 
 fn tsRefreshStatus() void {
-    // SAFETY: single-threaded SIT main loop updates connection state.
+    // SAFETY: provider and serial are read on the main loop.
     unsafe {
-        if tsAvailable == 0 return
+        if tsAvailable == 0 || tsProviderAddr == 0 return
+        const ptr = pointerFromAddress<*void>(tsProviderAddr)
+        const owner = gobject.ObjectFrom(ptr, false)
+        const serial = sinty.ObjectNumber(ptr, "status", 0.0) + 1.0
+        sinty.SetObjectNumber(ptr, "status", serial)
+        discard sinty.RunWithResult<Option<String>>(tsStatus,
+            fn(result Option<String>) void capture($owner, serial) {
+                const provider = owner.Pointer()
+                if !tsCurrent(provider) return
+                if sinty.ObjectNumber(provider, "status", 0.0) != serial return
+                match result {
+                    Some(report): tsParseStatus(report)
+                    None: {}
+                }
+            })
     }
+}
+
+fn tsCurrent(provider *void) bool {
+    // SAFETY: closing the plugin clears its provider on the main loop.
+    unsafe {
+        return tsAvailable != 0 && tsProviderAddr == pointerAddress(provider)
+    }
+}
+
+fn tsStatus() Option<String> {
     const out = process.Run(
         "tailscale",
         ["status", "--json"],
         [],
         process.DefaultOptions()
     ) else {
-        return
+        return .None
     }
     const report = out.Stdout.Text() else {
-        return
+        return .None
     }
+    .Some($report)
+}
+
+fn tsParseStatus(report String) void {
     var newState i32 = 0
     var needsLogin i32 = 0
     var nextName = "Tailscale"
@@ -140,13 +169,54 @@ fn tsApplyState(newState i32, needsLogin i32, nextName String) void {
     }
 }
 
+fn tsComplete(
+    instance *void,
+    callback *void,
+    userData *void,
+    up bool,
+    ok bool
+) void {
+    // SAFETY: callbacks are delivered once, on the connection's main loop.
+    unsafe {
+        if tsConnAddr == pointerAddress(instance) && tsProviderAddr != 0 {
+            if !ok {
+                const label = if up { "Could not bring Tailscale up." } else {
+                    "Could not bring Tailscale down."
+                }
+                plugins.EmitActionResult(
+                    pointerFromAddress<*void>(tsProviderAddr), false, label)
+            }
+            tsRefreshStatus()
+        }
+    }
+    plugins.TaskCompleteBool(instance, sinty.NullObjectPointer(), callback,
+        userData, ok)
+}
+
+fn tsChange(
+    instance *void,
+    callback *void,
+    userData *void,
+    up bool
+) void {
+    const connection = gobject.ObjectFrom(instance, false)
+    const started = sinty.RunWithResult<bool>(
+        fn() bool capture(up) {
+            if up return tsRunCommand(["up"])
+            tsRunCommand(["down"])
+        },
+        fn(ok bool) void capture($connection, callback, userData, up) {
+            tsComplete(connection.Pointer(), callback, userData, up, ok)
+        })
+    if !started { tsComplete(instance, callback, userData, up, false) }
+}
+
 extern c fn tsConnActivate(
     instance *void,
     callback *void,
     userData *void
 ) void as singularity_plugin_ts_conn_activate {
-    var ok = false
-    // SAFETY: single-threaded SIT main loop checks login flag and runs CLI.
+    // SAFETY: connection state and provider are owned on the main loop.
     unsafe {
         if tsNeedsLogin != 0 {
             if tsProviderAddr != 0 {
@@ -157,25 +227,12 @@ extern c fn tsConnActivate(
                     "tailscale login"
                 )
             }
-        } else {
-            ok = tsRunCommand(["up"])
-            if !ok && tsProviderAddr != 0 {
-                plugins.EmitActionResult(
-                    pointerFromAddress<*void>(tsProviderAddr),
-                    false,
-                    "Could not bring Tailscale up."
-                )
-            }
-            tsRefreshStatus()
+            plugins.TaskCompleteBool(instance, sinty.NullObjectPointer(),
+                callback, userData, false)
+            return
         }
-        plugins.TaskCompleteBool(
-            instance,
-            null<*void>(),
-            callback,
-            userData,
-            ok
-        )
     }
+    tsChange(instance, callback, userData, true)
 }
 
 extern c fn tsConnFinishBool(
@@ -192,25 +249,7 @@ extern c fn tsConnDeactivate(
     callback *void,
     userData *void
 ) void as singularity_plugin_ts_conn_deactivate {
-    const ok = tsRunCommand(["down"])
-    // SAFETY: single-threaded SIT main loop reports error and finishes task.
-    unsafe {
-        if !ok && tsProviderAddr != 0 {
-            plugins.EmitActionResult(
-                pointerFromAddress<*void>(tsProviderAddr),
-                false,
-                "Could not bring Tailscale down."
-            )
-        }
-        tsRefreshStatus()
-        plugins.TaskCompleteBool(
-            instance,
-            null<*void>(),
-            callback,
-            userData,
-            ok
-        )
-    }
+    tsChange(instance, callback, userData, false)
 }
 
 extern c fn tsConnRemove(
@@ -406,6 +445,7 @@ extern c fn tsDeactivate(
     discard instance
     // SAFETY: single-threaded SIT main loop tears down timer and objects.
     unsafe {
+        tsAvailable = 0
         if tsPollTimer != 0 {
             discard glib.SourceRemove(tsPollTimer)
             tsPollTimer = 0

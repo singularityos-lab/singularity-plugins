@@ -41,7 +41,7 @@ fn clamp01(v f64) f64 {
 
 fn toByte(v f64) u32 {
     const scaled = clamp01(v) * 255.0 + 0.5
-    const b = u32.From(scaled) else {
+    const b = u32.From(numeric.Int(scaled)) else {
         return 0
     }
     if b > 255 return 255
@@ -165,25 +165,100 @@ struct Palette {
 fn NewPalette(bg Color) Palette {
     const dark = RelativeLuminance(bg) < 0.18
     const neutral = NeutralFor(bg)
-    var muted = neutral
-    var i = 1
-    while i <= 20 {
-        const candidate = Mix(neutral, bg, f64.From(i) / 40.0)
-        if ContrastRatio(candidate, bg) < 5.0 break
-        muted = candidate
-        i += 1
-    }
+    const muted = mutedFor(neutral, bg)
     Palette {
         Bg = bg
         Neutral = neutral
         Muted = muted
-        Ok = FallbackFor("ok", dark)
-        Hot = FallbackFor("warning", dark)
-        Crit = FallbackFor("error", dark)
-        Accent = FallbackFor("accent", dark)
+        Ok = bestContrast(FallbackFor("ok", dark), bg)
+        Hot = bestContrast(FallbackFor("warning", dark), bg)
+        Crit = bestContrast(FallbackFor("error", dark), bg)
+        Accent = bestContrast(FallbackFor("accent", dark), bg)
     }
 }
 
 fn formatSensorTemp(millideg u64) String {
     format.U64(millideg / 1000) + " C"
+}
+
+fn rgb(r f64, g f64, b f64) Color {
+    Color { R = r G = g B = b A = 1.0 }
+}
+
+fn gray(level f64) Color {
+    rgb(level, level, level)
+}
+
+fn lightness(c Color) f64 {
+    const low = numeric.Min(c.R, numeric.Min(c.G, c.B))
+    const high = numeric.Max(c.R, numeric.Max(c.G, c.B))
+    (low + high) / 2.0
+}
+
+// At fixed hue and saturation, chroma scales with min(L, 1-L).
+fn atLightness(c Color, original f64, level f64) Color {
+    const span = numeric.Min(original, 1.0 - original)
+    if span < 1e-9 return gray(level)
+    const scale = numeric.Min(level, 1.0 - level) / span
+    rgb(level + (c.R - original) * scale, level + (c.G - original) * scale,
+        level + (c.B - original) * scale)
+}
+
+fn ensureContrast(fg Color, bg Color, target f64) Color {
+    if ContrastRatio(fg, bg) >= target return rgb(fg.R, fg.G, fg.B)
+    const start = lightness(fg)
+    const dark = ContrastRatio(NearBlack(), bg) >=
+        ContrastRatio(NearWhite(), bg)
+    var near = start
+    var far = if dark { 0.0 } else { 1.0 }
+    if ContrastRatio(gray(far), bg) < target return gray(far)
+    var i = 0
+    while i < 24 {
+        const mid = (near + far) / 2.0
+        if ContrastRatio(atLightness(fg, start, mid), bg) >= target {
+            far = mid
+        } else {
+            near = mid
+        }
+        i += 1
+    }
+    atLightness(fg, start, far)
+}
+
+fn bestContrast(fg Color, bg Color) Color {
+    const strong = ensureContrast(fg, bg, TargetPreferred())
+    if ContrastRatio(strong, bg) >= TargetPreferred() return strong
+    ensureContrast(fg, bg, TargetMinimum())
+}
+
+fn mutedFor(neutral Color, bg Color) Color {
+    var muted = neutral
+    var i = 1
+    while i <= 20 {
+        const candidate = Mix(neutral, bg, numeric.Real(i) / 40.0)
+        if ContrastRatio(candidate, bg) < 5.0 break
+        muted = candidate
+        i += 1
+    }
+    muted
+}
+
+fn medianByLuminance(samples [Color]) Color {
+    if len(samples) == 0 return gray(0.5)
+    var i usize = 0
+    while i < len(samples) {
+        const candidate = RelativeLuminance(samples[i])
+        var rank usize = 0
+        var j usize = 0
+        while j < len(samples) {
+            const lum = RelativeLuminance(samples[j])
+            if lum < candidate || (lum == candidate && j < i) {
+                rank += 1
+            }
+            j += 1
+        }
+        if rank == len(samples) / 2 return samples[i]
+        i += 1
+    }
+    gray(0.5)
 }

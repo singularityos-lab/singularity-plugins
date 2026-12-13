@@ -3,7 +3,8 @@ package singularity.plugin.clipboard_history
 import sinty.plugins as plugins
 import sit
 import sit.display as display
-import sit.glib as glib
+import sinty
+import sit.gio
 import sit.gobject as gobject
 import std.text
 import texts
@@ -14,7 +15,7 @@ export c var chPopoverAddr usize as singularity_plugin_ch_pop = 0
 export c var chListAddr usize as singularity_plugin_ch_list = 0
 export c var chClipAddr usize as singularity_plugin_ch_clip = 0
 export c var chHandler u64 as singularity_plugin_ch_handler = 0
-export c var chItemsAddr usize as singularity_plugin_ch_items = 0
+export c var chGeneration u64 as singularity_plugin_ch_generation = 0
 
 fn chMaxEntries() i32 {
     20
@@ -22,46 +23,6 @@ fn chMaxEntries() i32 {
 
 fn chPreviewLen() i32 {
     60
-}
-
-fn chLoadItems() texts.List {
-    var list = texts.NewList()
-    // SAFETY: chItemsAddr stores a NUL-separated string list or 0.
-    unsafe {
-        if chItemsAddr == 0 return list
-        const raw = glib.TextFromPointer(
-            pointerFromAddress<*const u8>(chItemsAddr)
-        )
-        if raw == "" return list
-        const parts = texts.Split(raw, 30)
-        var i = 0
-        while i < parts.Len() {
-            if parts.At(i) != "" {
-                list.Append(parts.At(i) + "")
-            }
-            i += 1
-        }
-    }
-    list
-}
-
-fn chSaveItems(list texts.List) void {
-    var out = ""
-    var i = 0
-    while i < list.Len() {
-        if i > 0 {
-            out += texts.FromCode(30)
-        }
-        out += list.At(i)
-        i += 1
-    }
-    // SAFETY: replaces g_strdup buffer under single-threaded SIT main loop.
-    unsafe {
-        if chItemsAddr != 0 {
-            plugins.FreeMemory(pointerFromAddress<*void>(chItemsAddr))
-        }
-        chItemsAddr = pointerAddress(plugins.DupCText(out))
-    }
 }
 
 fn chClearList(listBox sit.ListBox) void {
@@ -94,80 +55,151 @@ fn chPreviewText(value String) String {
     cleaned
 }
 
-fn chRebuildList() void {
-    // SAFETY: single-threaded SIT main loop owns listbox, clipboard, popover.
+fn chReset() void {
+    // SAFETY: These references are retained through deactivation.
     unsafe {
+        chGeneration += 1
         if chListAddr == 0 return
-        const listBox = sit.ListBoxFrom(
-            pointerFromAddress<*void>(chListAddr),
-            false
-        )
-        chClearList(listBox)
-        const history = chLoadItems()
-        if history.Len() == 0 {
-            const emptyLbl = sit.NewLabel("No clipboard history yet")
-            emptyLbl.AddCssClass("dim-label")
-            emptyLbl.SetMarginTop(12)
-            emptyLbl.SetMarginBottom(12)
-            listBox.Append(emptyLbl)
-            return
-        }
-        var index = 0
-        while index < history.Len() {
-            const item = history.At(index) + ""
-            const row = sit.NewListBoxRow()
-            const btn = sit.NewButton()
-            btn.AddCssClass("flat")
-            const lbl = sit.NewLabel(chPreviewText(item))
-            lbl.SetHalign(.Start)
-            lbl.SetEllipsize(.End)
-            lbl.SetXalign(0.0)
-            btn.SetChild(lbl)
-            discard btn.ConnectClicked(
-                fn() void capture($item) {
-                    // SAFETY: chClipAddr and chPopoverAddr stay live.
-                    unsafe {
-                        if chClipAddr != 0 {
-                            const clip = display.ClipboardFrom(
-                                pointerFromAddress<*void>(chClipAddr),
-                                false
-                            )
-                            display.ClipboardSetText(clip, item)
-                        }
-                        if chPopoverAddr != 0 {
-                            const pop = sit.PopoverFrom(
-                                pointerFromAddress<*void>(chPopoverAddr),
-                                false
-                            )
-                            pop.Popdown()
-                        }
-                    }
-                }
-            )
-            row.SetChild(btn)
-            listBox.Append(row)
-            index += 1
-        }
+        const list = sit.ListBoxFrom(pointerFromAddress<*void>(chListAddr),
+            false)
+        chClearList(list)
+        const empty = sit.NewLabel("No clipboard history yet")
+        empty.AddCssClass("dim-label")
+        empty.SetMarginTop(12)
+        empty.SetMarginBottom(12)
+        const row = sit.NewListBoxRow()
+        row.SetChild(empty)
+        sinty.SetObjectText(row.Pointer(), "empty", "yes")
+        list.Append(row)
     }
 }
 
-// Adds a text entry at the top of clipboard history, deduplicating and
-// capping at 20 entries.
-fn AddClipboardText(entry String) void {
-    if entry == "" return
-    const prev = chLoadItems()
-    var next = texts.NewList()
-    next.Append(entry + "")
+fn chInsert(generation u64, value String, button sit.Button) void {
+    // SAFETY: The generation changes on clear and before releasing the list.
+    unsafe {
+        if generation != chGeneration || chListAddr == 0 return
+        const list = sit.ListBoxFrom(pointerFromAddress<*void>(chListAddr),
+            false)
+        chPrepend(list, value, button)
+    }
+}
+
+fn chPrepend(list sit.ListBox, value String, button sit.Button) void {
     var i = 0
-    while i < prev.Len() && next.Len() < chMaxEntries() {
-        const current = prev.At(i)
-        if current != entry {
-            next.Append(current + "")
+    while i < chMaxEntries() {
+        const row = match list.GetRowAtIndex(i) {
+            Some(found): $found
+            None: { break }
+        }
+        if sinty.ObjectHas(row.Pointer(), "empty") {
+            list.Remove(row)
+            break
+        }
+        if value != "" && sinty.ObjectText(row.Pointer(), "text") == value {
+            if i == 0 return
+            list.Remove(row)
+            break
         }
         i += 1
     }
-    chSaveItems(next)
-    chRebuildList()
+    const row = sit.NewListBoxRow()
+    if value != "" { sinty.SetObjectText(row.Pointer(), "text", value) }
+    row.SetChild(button)
+    list.Prepend(row)
+    match list.GetRowAtIndex(chMaxEntries()) {
+        Some(extra): { list.Remove(extra) }
+        None: {}
+    }
+}
+
+fn chClose() void {
+    // SAFETY: The panel holds the popover until the handle is cleared.
+    unsafe {
+        if chPopoverAddr == 0 return
+        const pop = sit.PopoverFrom(pointerFromAddress<*void>(chPopoverAddr),
+            false)
+        pop.Popdown()
+    }
+}
+
+fn chText(generation u64, $value String) void {
+    if value == "" return
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    const label = sit.NewLabel(chPreviewText(value))
+    label.SetHalign(.Start)
+    label.SetEllipsize(.End)
+    label.SetXalign(0.0)
+    button.SetChild(label)
+    const entry = text.Copy(value)
+    discard button.ConnectClicked(fn() void capture($entry) {
+        // SAFETY: Deactivation clears the handle before returning.
+        unsafe {
+            if chClipAddr == 0 return
+            const clip = display.ClipboardFrom(
+                pointerFromAddress<*void>(chClipAddr), false)
+            display.ClipboardSetText(clip, entry)
+        }
+        chClose()
+    })
+    chInsert(generation, value, button)
+}
+
+fn chImage(generation u64, $texture display.Texture) void {
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    const picture = sit.NewPictureForPaintable(texture)
+    picture.SetContentFit(.Contain)
+    picture.SetSizeRequest(-1, 56)
+    picture.SetHalign(.Start)
+    button.SetChild(picture)
+    discard button.ConnectClicked(fn() void capture($texture) {
+        // SAFETY: Deactivation clears the handle before returning.
+        unsafe {
+            if chClipAddr == 0 return
+            const clip = display.ClipboardFrom(
+                pointerFromAddress<*void>(chClipAddr), false)
+            display.ClipboardSetTexture(clip, texture)
+        }
+        chClose()
+    })
+    chInsert(generation, "", button)
+}
+
+fn chChanged() void {
+    // SAFETY: The changed handler is disconnected before clipboard release.
+    unsafe {
+        if chClipAddr == 0 return
+        const clip = display.ClipboardFrom(
+            pointerFromAddress<*void>(chClipAddr),
+            false)
+        const formats = clip.GetFormats()
+        if formats.ContainMimeType("x-kde-passwordManagerHint") return
+        const cancel = gio.NewCancellable()
+        const generation = chGeneration
+        if formats.ContainGtype(display.TextureType()) {
+            clip.ReadTextureAsync(cancel, fn(object gobject.Object,
+                    result gio.AsyncResult) void capture(generation) {
+                    const clipboard = display.ClipboardFrom(
+                        object.Pointer(), false)
+                    const value = clipboard.ReadTextureFinish(result) else {
+                        return
+                    }
+                    match $value {
+                        Some(image): { chImage(generation, $image) }
+                        None: {}
+                    }
+                })
+            return
+        }
+        clip.ReadTextAsync(cancel, fn(object gobject.Object,
+                result gio.AsyncResult) void capture(generation) {
+                const clipboard = display.ClipboardFrom(
+                        object.Pointer(), false)
+                const value = clipboard.ReadTextFinish(result) else { return }
+                chText(generation, $value)
+            })
+    }
 }
 
 extern c fn chActivate(
@@ -197,8 +229,7 @@ extern c fn chActivate(
     clearBtn.SetMarginEnd(8)
     discard clearBtn.ConnectClicked(
         fn() void {
-            chSaveItems(texts.NewList())
-            chRebuildList()
+            chReset()
         }
     )
     popBox.Append(clearBtn)
@@ -228,13 +259,13 @@ extern c fn chActivate(
                     clip.Pointer(),
                     "changed",
                     fn() void {
-                        chRebuildList()
+                        chChanged()
                     }
                 )
             }
             None: {}
         }
-        chRebuildList()
+        chReset()
         const ctx = plugins.PluginContextFrom(context, false)
         ctx.AddPanelWidget(
             pointerFromAddress<*void>(chBtnAddr),
@@ -259,10 +290,7 @@ extern c fn chDeactivate(
             gobject.Unref(pointerFromAddress<*void>(chListAddr))
             chListAddr = 0
         }
-        if chItemsAddr != 0 {
-            plugins.FreeMemory(pointerFromAddress<*void>(chItemsAddr))
-            chItemsAddr = 0
-        }
+        chGeneration += 1
         if chContextAddr != 0 {
             gobject.Unref(pointerFromAddress<*void>(chContextAddr))
             chContextAddr = 0

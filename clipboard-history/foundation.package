@@ -5,7 +5,10 @@ language 1
 fcs strict
 native_library c
 native_name clipboard-history
+target linux
 source src
+dependency sinty ^0.1.20 registry foundation
+dependency sit.gio ^0.1.17 registry foundation
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sit ^0.1.4 registry foundation
 dependency sit.display ^0.1.4 registry foundation

@@ -5,6 +5,7 @@ language 1
 fcs strict
 native_library c
 native_name notification-test
+target linux
 source src
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sit ^0.1.4 registry foundation

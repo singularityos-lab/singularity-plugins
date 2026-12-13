@@ -1,0 +1,219 @@
+package singularity.plugin.mpris_dock
+
+import playerart
+import sinty
+import sinty.plugins as plugins
+import sit.display as display
+import sit.glib as glib
+import sit.gobject as gobject
+import std.text
+import texts
+
+fn mpEntry(ext *void, appId String) *void {
+    const id = texts.Replace(glib.Utf8Strdown(appId, -1), ".desktop", "")
+    const snapshot = sinty.ObjectPointer(ext, "players")
+    if isNull(snapshot) || id == "" return sinty.NullObjectPointer()
+    const names = match sinty.ObjectVariant(snapshot, "names") {
+        Some(found): found.Strings()
+        None: { return sinty.NullObjectPointer() }
+    }
+    var i = 0
+    while i < names.Len() {
+        const entry = sinty.ObjectPointer(snapshot, names.At(i))
+        i += 1
+        if isNull(entry) continue
+        if mpSimilar(id, sinty.ObjectText(entry, "id")) ||
+            mpSimilar(id, sinty.ObjectText(entry, "identity")) {
+            return entry
+        }
+    }
+    sinty.NullObjectPointer()
+}
+
+fn mpSimilar(id String, value String) bool {
+    value != "" && (text.Contains(id, value) || text.Contains(value, id))
+}
+
+fn mpPollPlayers(ext *void) void {
+    if sinty.ObjectNumber(ext, "closed", 0.0) != 0.0 return
+    if sinty.ObjectNumber(ext, "running", 0.0) != 0.0 {
+        sinty.SetObjectNumber(ext, "again", 1.0)
+        return
+    }
+    const bus = match sinty.SessionBus() {
+        Some(found): $found
+        None: { return }
+    }
+    sinty.SetObjectNumber(ext, "running", 1.0)
+    const snapshot = sinty.NewStateObject()
+    sinty.SetObjectReference(snapshot.Pointer(), "extension", ext)
+    bus.CallWith("org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "ListNames", sinty.VariantTuple0(), 0, 1000,
+        fn(reply Option<sinty.Variant>, problem String) void
+        capture($snapshot) {
+            discard problem
+            match reply {
+                Some(found): {
+                    if found.Is("(as)") {
+                        sinty.SetObjectVariant(snapshot.Pointer(), "names",
+                            found.At(0))
+                    }
+                }
+                None: {}
+            }
+            mpNext(snapshot.Pointer(), 0)
+        })
+}
+
+fn mpNext(snapshot *void, start i32) void {
+    const ext = sinty.ObjectPointer(snapshot, "extension")
+    if sinty.ObjectNumber(ext, "closed", 0.0) != 0.0 return
+    const names = match sinty.ObjectVariant(snapshot, "names") {
+        Some(found): found.Strings()
+        None: {
+            mpFinish(snapshot, ext)
+            return
+        }
+    }
+    var i = start
+    while i < names.Len() {
+        const name = names.At(i)
+        i += 1
+        if !text.StartsWith(name, "org.mpris.MediaPlayer2.") continue
+        const entry = sinty.NewStateObject()
+        sinty.SetObjectText(entry.Pointer(), "name", name)
+        const suffix = texts.Slice(name, 23, text.ByteLen(name))
+        const id = glib.Utf8Strdown(suffix, -1)
+        sinty.SetObjectText(entry.Pointer(), "id", id)
+        sinty.SetObjectText(entry.Pointer(), "status", "Stopped")
+        mpFetch(snapshot, entry.Pointer(), i, "Identity")
+        return
+    }
+    mpFinish(snapshot, ext)
+}
+
+fn mpFetch(snapshot *void, entry *void, next i32, key String) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): $found
+        None: {
+            mpFinish(snapshot, sinty.ObjectPointer(snapshot, "extension"))
+            return
+        }
+    }
+    const iface = if key == "Identity" {
+        "org.mpris.MediaPlayer2"
+    } else {
+        "org.mpris.MediaPlayer2.Player"
+    }
+    const poll = gobject.ObjectFrom(snapshot, false)
+    const row = gobject.ObjectFrom(entry, false)
+    const field = text.Copy(key)
+    const args = sinty.VariantTuple2(sinty.VariantText(iface),
+        sinty.VariantText(key))
+    bus.CallWith(sinty.ObjectText(entry, "name"), "/org/mpris/MediaPlayer2",
+        "org.freedesktop.DBus.Properties", "Get", args, 0, 500,
+        fn(reply Option<sinty.Variant>, problem String) void
+        capture($poll, $row, $field, next) {
+            discard problem
+            mpReceive(poll.Pointer(), row.Pointer(), field, next, reply)
+        })
+}
+
+fn mpReceive(
+    snapshot *void,
+    entry *void,
+    key String,
+    next i32,
+    reply Option<sinty.Variant>
+) void {
+    match reply {
+        Some(found): {
+            if found.Is("(v)") {
+                mpProperty(entry, key, found.At(0).Unboxed())
+            }
+        }
+        None: {}
+    }
+    if key == "Identity" {
+        mpFetch(snapshot, entry, next, "PlaybackStatus")
+        return
+    }
+    if key == "PlaybackStatus" {
+        mpFetch(snapshot, entry, next, "Metadata")
+        return
+    }
+    if sinty.ObjectText(entry, "status") == "Stopped" {
+        mpNext(snapshot, next)
+    } else {
+        mpStore(snapshot, entry, next)
+    }
+}
+
+fn mpProperty(entry *void, key String, value sinty.Variant) void {
+    if key == "Identity" && value.Is("s") {
+        const identity = glib.Utf8Strdown(value.Text(), -1)
+        sinty.SetObjectText(entry, "identity", identity)
+    }
+    if key == "PlaybackStatus" && value.Is("s") {
+        sinty.SetObjectText(entry, "status", value.Text())
+    }
+    if key == "Metadata" && value.Is("a{sv}") {
+        sinty.SetObjectText(entry, "url", value.LookupText("mpris:artUrl", ""))
+    }
+}
+
+fn mpStore(snapshot *void, entry *void, next i32) void {
+    const ext = sinty.ObjectPointer(snapshot, "extension")
+    const old = sinty.ObjectPointer(ext, "players")
+    const name = sinty.ObjectText(entry, "name")
+    var prev = sinty.NullObjectPointer()
+    if !isNull(old) { prev = sinty.ObjectPointer(old, name) }
+    const url = sinty.ObjectText(entry, "url")
+    const changed = isNull(prev) || url != sinty.ObjectText(prev, "url")
+    if changed || sinty.ObjectText(prev, "status") !=
+        sinty.ObjectText(entry, "status") {
+        sinty.SetObjectNumber(snapshot, "changed", 1.0)
+    }
+    const count = sinty.ObjectNumber(snapshot, "count", 0.0)
+    sinty.SetObjectNumber(snapshot, "count", count + 1.0)
+    sinty.SetObjectReference(snapshot, name, entry)
+    if !changed {
+        const cover = sinty.ObjectPointer(prev, "cover")
+        if !isNull(cover) {
+            sinty.SetObjectReference(entry, "cover", cover)
+            mpNext(snapshot, next)
+            return
+        }
+    }
+    const poll = gobject.ObjectFrom(snapshot, false)
+    const queued = playerart.Load(url, 2,
+        fn(result Option<display.Texture>) void capture($poll, entry, next) {
+            match result {
+                Some(tex): {
+                    sinty.SetObjectReference(entry, "cover", tex.Pointer())
+                }
+                None: {}
+            }
+            mpNext(poll.Pointer(), next)
+        })
+    if !queued { mpNext(snapshot, next) }
+}
+
+fn mpFinish(snapshot *void, ext *void) void {
+    const owner = gobject.ObjectFrom(ext, false)
+    sinty.ForgetObjectData(snapshot, "extension")
+    if sinty.ObjectNumber(ext, "closed", 0.0) != 0.0 return
+    const old = sinty.ObjectPointer(ext, "players")
+    var count = 0.0
+    if !isNull(old) { count = sinty.ObjectNumber(old, "count", 0.0) }
+    sinty.SetObjectReference(ext, "players", snapshot)
+    if count != sinty.ObjectNumber(snapshot, "count", 0.0) ||
+        sinty.ObjectNumber(snapshot, "changed", 0.0) != 0.0 {
+        plugins.EmitStringSignal(owner.Pointer(), "changed", "")
+    }
+    sinty.SetObjectNumber(ext, "running", 0.0)
+    if sinty.ObjectNumber(ext, "again", 0.0) != 0.0 {
+        sinty.SetObjectNumber(ext, "again", 0.0)
+        mpPollPlayers(ext)
+    }
+}

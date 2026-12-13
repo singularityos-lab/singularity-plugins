@@ -18,7 +18,7 @@ if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
 endif
 
 if system_dep.type_name() == 'internal'
-  system_vapi_dir = join_paths(meson.current_source_dir(), '..', 'libsingularity', 'src', 'vapi')
+  system_vapi_dir = join_paths(meson.current_source_dir(), '..', '..', 'libsingularity', 'src', 'vapi')
   add_project_arguments(['--vapidir=' + system_vapi_dir], language: 'vala')
 endif
 

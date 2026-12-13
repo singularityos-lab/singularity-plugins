@@ -1,0 +1,112 @@
+package singularity.plugin.sensors
+
+import sinty.numeric as numeric
+
+fn backgrounds() [10]Color {
+    [
+        gray(1.0),
+        gray(0.0),
+        gray(0.96),
+        rgb(0.12, 0.12, 0.14),
+        gray(0.30),
+        gray(0.50),
+        rgb(0.2, 0.35, 0.75),
+        rgb(1.0, 0.95, 0.6),
+        Composite(Color { R = 0.0 G = 0.0 B = 0.0 A = 0.3 }, gray(1.0)),
+        Composite(Color { R = 1.0 G = 1.0 B = 1.0 A = 0.4 }, gray(0.1))
+    ]
+}
+
+test "relative luminance, contrast and compositing" {
+    expect(numeric.Abs(RelativeLuminance(gray(0.0))) < 1e-9)
+    expect(numeric.Abs(RelativeLuminance(gray(1.0)) - 1.0) < 1e-9)
+    expect(numeric.Abs(ContrastRatio(gray(0.0), gray(1.0)) - 21.0) < 1e-6)
+    const fg = Color { R = 1.0 G = 0.0 B = 0.0 A = 0.5 }
+    const c = Composite(fg, rgb(0.0, 0.0, 1.0))
+    expect(numeric.Abs(c.R - 0.5) < 1e-9 && numeric.Abs(c.B - 0.5) < 1e-9)
+}
+
+test "neutral foreground" {
+    const colors = backgrounds()
+    var i usize = 0
+    while i < len(colors) {
+        const bg = colors[i]
+        expect(ContrastRatio(NeutralFor(bg), bg) >= TargetMinimum())
+        i += 1
+    }
+    expect(ContrastRatio(NeutralFor(gray(1.0)), gray(1.0)) >= TargetPreferred())
+    expect(ContrastRatio(NeutralFor(gray(0.0)), gray(0.0)) >= TargetPreferred())
+}
+
+fn checkTheme(bg Color) void {
+    const dark = RelativeLuminance(bg) < 0.18
+    const themes = [
+        rgb(0.2, 0.82, 0.48),
+        rgb(0.96, 0.83, 0.18),
+        rgb(0.88, 0.1, 0.1),
+        rgb(0.2, 0.5, 1.0),
+        gray(1.0),
+        gray(0.0),
+        FallbackFor("success", dark),
+        FallbackFor("warning", dark),
+        FallbackFor("error", dark),
+        FallbackFor("accent", dark)
+    ]
+    var i usize = 0
+    while i < len(themes) {
+        const fixed = bestContrast(themes[i], bg)
+        expect(ContrastRatio(fixed, bg) >= TargetMinimum())
+        i += 1
+    }
+}
+
+test "semantic colors meet minimum contrast" {
+    const colors = backgrounds()
+    var i usize = 0
+    while i < len(colors) {
+        checkTheme(colors[i])
+        i += 1
+    }
+}
+
+test "extremes reach preferred contrast" {
+    const red = rgb(0.88, 0.1, 0.1)
+    const white = gray(1.0)
+    const black = gray(0.0)
+    expect(ContrastRatio(bestContrast(red, white), white) >= TargetPreferred())
+    expect(ContrastRatio(bestContrast(red, black), black) >= TargetPreferred())
+}
+
+fn distinct(a Color, b Color) bool {
+    numeric.Abs(a.R - b.R) > 0.08 || numeric.Abs(a.G - b.G) > 0.08
+}
+
+test "severity colors stay distinct" {
+    const colors = backgrounds()
+    var i usize = 0
+    while i < len(colors) {
+        const bg = colors[i]
+        i += 1
+        const palette = NewPalette(bg)
+        if ContrastRatio(palette.Neutral, bg) < TargetPreferred() + 2.0 continue
+        expect(distinct(palette.Hot, palette.Crit))
+        expect(distinct(palette.Ok, palette.Crit))
+    }
+}
+
+test "muted colors stay readable" {
+    const colors = backgrounds()
+    var i usize = 0
+    while i < len(colors) {
+        const bg = colors[i]
+        const muted = mutedFor(NeutralFor(bg), bg)
+        expect(ContrastRatio(muted, bg) >= TargetMinimum())
+        i += 1
+    }
+}
+
+test "median by luminance" {
+    const samples = [gray(0.0), gray(1.0), gray(0.2), gray(0.21), gray(0.19)]
+    const middle = medianByLuminance(samples)
+    expect(numeric.Abs(middle.R - 0.2) < 1e-9)
+}

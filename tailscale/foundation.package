@@ -5,7 +5,9 @@ language 1
 fcs strict
 native_library c
 native_name tailscale
+target linux
 source src
+dependency sinty ^0.1.22 registry foundation
 dependency sinty.json ^0.1.3 registry foundation
 dependency sinty.plugins ^0.2.0 registry foundation
 dependency sinty.system ^0.1.4 registry foundation

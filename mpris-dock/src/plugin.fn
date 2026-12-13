@@ -3,65 +3,14 @@ package singularity.plugin.mpris_dock
 import sinty
 import sinty.plugins as plugins
 import sit
-import sit.display as display
 import sit.glib as glib
 import sit.gobject as gobject
 import std.text
-import texts
 
 export c var mpContextAddr usize as singularity_plugin_mp_ctx = 0
 export c var mpExtAddr usize as singularity_plugin_mp_ext = 0
 export c var mpSubProps u32 as singularity_plugin_mp_sub_props = 0
 export c var mpSubNames u32 as singularity_plugin_mp_sub_names = 0
-export c var mpStateAddr usize as singularity_plugin_mp_state = 0
-
-fn mpReadState() String {
-    // SAFETY: mpStateAddr holds a g_strdup'd string or 0 on the main loop.
-    unsafe {
-        if mpStateAddr == 0 return ""
-        return glib.TextFromPointer(pointerFromAddress<*const u8>(mpStateAddr))
-    }
-}
-
-fn mpWriteState(data String) void {
-    const prev = mpReadState()
-    if prev == data return
-    // SAFETY: single-threaded SIT main loop updates state and notifies dock.
-    unsafe {
-        if mpStateAddr != 0 {
-            plugins.FreeMemory(pointerFromAddress<*void>(mpStateAddr))
-        }
-        mpStateAddr = pointerAddress(plugins.DupCText(data))
-        if mpExtAddr != 0 {
-            plugins.EmitStringSignal(
-                pointerFromAddress<*void>(mpExtAddr),
-                "changed",
-                ""
-            )
-        }
-    }
-}
-
-fn mpMatchLine(appId String) String {
-    const al = texts.Replace(glib.Utf8Strdown(appId, -1), ".desktop", "")
-    if al == "" return ""
-    const lines = texts.Split(mpReadState(), 10)
-    var i = 0
-    while i < lines.Len() {
-        const line = lines.At(i)
-        i += 1
-        if line == "" continue
-        const p1 = texts.Cut(line, "\t")
-        if !p1.Found continue
-        const p2 = texts.Cut(p1.After, "\t")
-        if !p2.Found continue
-        const playerId = p2.Before + ""
-        if text.Contains(al, playerId) || text.Contains(playerId, al) {
-            return line + ""
-        }
-    }
-    ""
-}
 
 fn mpPlayerAction(name String, method String) void {
     const bus = match sinty.SessionBus() {
@@ -83,60 +32,12 @@ fn mpPlayerAction(name String, method String) void {
     )
 }
 
-fn mpPollPlayers() void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
-    }
-    bus.CallWith(
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "ListNames",
-        sinty.VariantTuple0(),
-        0,
-        1000,
-        fn(reply Option<sinty.Variant>, problem String) void {
-            discard problem
-            match reply {
-                Some(found): mpWriteState(mpPlayerLines(found))
-                None: mpWriteState("")
-            }
-        }
-    )
-}
-
-fn mpPlayerLines(found sinty.Variant) String {
-    if found.Len() == 0 return ""
-    const names = found.At(0).Strings()
-    var lines = ""
-    var i = 0
-    while i < names.Len() {
-        const name = names.At(i)
-        i += 1
-        if !text.StartsWith(name, "org.mpris.MediaPlayer2.") continue
-        const pid = glib.Utf8Strdown(
-            texts.Slice(name, 23, text.ByteLen(name)),
-            -1
-        )
-        lines += name + "\t" + pid + "\tPlaying\t\n"
-    }
-    lines
-}
-
 extern c fn mpMatches(
     instance *void,
     appId *const u8
 ) i32 as singularity_plugin_mp_matches {
-    discard instance
-    var id = ""
-    // SAFETY: appId is a borrowed NUL-terminated string or null.
-    unsafe {
-        if !isNull(appId) {
-            id = glib.TextFromPointer(appId)
-        }
-    }
-    if mpMatchLine(id) != "" return 1
+    const id = glib.TextFromPointer(appId)
+    if !isNull(mpEntry(instance, id)) return 1
     0
 }
 
@@ -144,61 +45,23 @@ extern c fn mpIconOverride(
     instance *void,
     appId *const u8
 ) *void as singularity_plugin_mp_icon {
-    discard instance
-    var id = ""
-    // SAFETY: appId is a borrowed NUL-terminated string or null.
-    unsafe {
-        if !isNull(appId) {
-            id = glib.TextFromPointer(appId)
-        }
-    }
-    const line = mpMatchLine(id)
-    if line != "" {
-        const p1 = texts.Cut(line, "\t")
-        const p2 = texts.Cut(p1.After, "\t")
-        const p3 = texts.Cut(p2.After, "\t")
-        if text.StartsWith(p3.After, "file://") {
-            const path = sinty.PathFromUri(p3.After)
-            if path != "" {
-                match display.NewTextureFromFilename(path) {
-                    Ok(tex): {
-                        return gobject.Own(tex.Pointer(), false)
-                    }
-                    Err(_): {}
-                }
-            }
-        }
-    }
-    // SAFETY: null keeps the default dock icon.
-    unsafe {
-        return null<*void>()
-    }
+    const id = glib.TextFromPointer(appId)
+    const entry = mpEntry(instance, id)
+    if isNull(entry) return sinty.NullObjectPointer()
+    const cover = sinty.ObjectPointer(entry, "cover")
+    if isNull(cover) return sinty.NullObjectPointer()
+    gobject.Own(cover, false)
 }
 
 extern c fn mpSuffixWidget(
     instance *void,
     appId *const u8
 ) *void as singularity_plugin_mp_suffix {
-    discard instance
-    var id = ""
-    // SAFETY: appId is a borrowed NUL-terminated string or null.
-    unsafe {
-        if !isNull(appId) {
-            id = glib.TextFromPointer(appId)
-        }
-    }
-    const line = mpMatchLine(id)
-    if line == "" {
-        // SAFETY: null means no suffix widget for unmatched apps.
-        unsafe {
-            return null<*void>()
-        }
-    }
-    const p1 = texts.Cut(line, "\t")
-    const p2 = texts.Cut(p1.After, "\t")
-    const p3 = texts.Cut(p2.After, "\t")
-    const mprisName = p1.Before + ""
-    const status = p3.Before + ""
+    const id = glib.TextFromPointer(appId)
+    const entry = mpEntry(instance, id)
+    if isNull(entry) return sinty.NullObjectPointer()
+    const mprisName = sinty.ObjectText(entry, "name")
+    const status = sinty.ObjectText(entry, "status")
     const box = sit.NewBox(.Horizontal, 2)
     box.SetValign(.Center)
     box.AddCssClass("dock-mpris-controls")
@@ -245,10 +108,7 @@ extern c fn mpIconOverlay(
 ) *void as singularity_plugin_mp_overlay {
     discard instance
     discard appId
-    // SAFETY: null means no icon overlay widget.
-    unsafe {
-        return null<*void>()
-    }
+    return sinty.NullObjectPointer()
 }
 
 extern c fn mpExtIfaceInit(
@@ -290,10 +150,10 @@ extern c fn mpActivate(
                     "PropertiesChanged",
                     "/org/mpris/MediaPlayer2",
                     "",
-                    fn(sender String, args sinty.Variant) void {
+                    fn(sender String, args sinty.Variant) void capture(ext) {
                         discard sender
                         discard args
-                        mpPollPlayers()
+                        mpPollPlayers(ext)
                     }
                 )
                 mpSubNames = bus.Subscribe(
@@ -302,17 +162,17 @@ extern c fn mpActivate(
                     "NameOwnerChanged",
                     "/org/freedesktop/DBus",
                     "",
-                    fn(sender String, args sinty.Variant) void {
+                    fn(sender String, args sinty.Variant) void capture(ext) {
                         discard sender
                         if args.Len() > 0 && text.StartsWith(
                             args.At(0).Text(),
                             "org.mpris.MediaPlayer2."
                         ) {
-                            mpPollPlayers()
+                            mpPollPlayers(ext)
                         }
                     }
                 )
-                mpPollPlayers()
+                mpPollPlayers(ext)
             }
             None: {}
         }
@@ -342,6 +202,7 @@ extern c fn mpDeactivate(
         }
         if mpExtAddr != 0 {
             const ePtr = pointerFromAddress<*void>(mpExtAddr)
+            sinty.SetObjectNumber(ePtr, "closed", 1.0)
             if mpContextAddr != 0 {
                 const ctx = plugins.PluginContextFrom(
                     pointerFromAddress<*void>(mpContextAddr),
@@ -351,10 +212,6 @@ extern c fn mpDeactivate(
             }
             gobject.Unref(ePtr)
             mpExtAddr = 0
-        }
-        if mpStateAddr != 0 {
-            plugins.FreeMemory(pointerFromAddress<*void>(mpStateAddr))
-            mpStateAddr = 0
         }
         if mpContextAddr != 0 {
             gobject.Unref(pointerFromAddress<*void>(mpContextAddr))
@@ -367,10 +224,7 @@ extern c fn mpSettingsWidget(
     instance *void
 ) *void as singularity_plugin_mp_settings {
     discard instance
-    // SAFETY: null means no settings widget.
-    unsafe {
-        return null<*void>()
-    }
+    return sinty.NullObjectPointer()
 }
 
 extern c fn mpIfaceInit(

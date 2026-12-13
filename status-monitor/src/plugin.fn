@@ -416,10 +416,7 @@ extern c fn smSettingsWidget(
     instance *void
 ) *void as singularity_plugin_sm_settings {
     discard instance
-    // SAFETY: null means no settings widget.
-    unsafe {
-        return null<*void>()
-    }
+    return sinty.NullObjectPointer()
 }
 
 extern c fn smIfaceInit(
