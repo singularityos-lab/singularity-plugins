@@ -6,6 +6,7 @@ import sinty.numeric
 import sinty.system
 import sit
 import sit.glib
+import sit.gobject
 import std.format
 import texts
 
@@ -127,7 +128,13 @@ fn paletteOn(panel sit.Box, bg Color) Palette {
 }
 
 fn popupPalette(panel sit.Box) Palette {
-    const fallback = gray(if sinty.ThemeAppDark() { 0.14 } else { 0.96 })
+    const dark = match sit.SettingsGetDefault() {
+        Some(settings): gobject.GetBoolProperty(
+            settings.Pointer(),
+            "sit-application-prefer-dark-theme")
+        None: false
+    }
+    const fallback = gray(if dark { 0.14 } else { 0.96 })
     const background = theme(panel, "theme_bg_color", fallback)
     paletteOn(panel, theme(panel, "window_bg_color", background))
 }
