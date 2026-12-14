@@ -1,0 +1,159 @@
+package singularity.plugin.recent_documents
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import std.text
+import texts
+
+fn desktopKey() String { "X-Singularity-Dock-Recent" }
+
+fn maxItems() i32 { 5 }
+
+fn tr(message String) String {
+    i18n.TrIn("singularity-files", message)
+}
+
+fn findApp(appId String) Option<gio.AppInfo> {
+    var id = text.Copy(appId)
+    if !text.EndsWith(id, ".desktop") {
+        id += ".desktop"
+    }
+    match gio.DesktopAppInfoNew(id) {
+        Some(found): {
+            return .Some(found)
+        }
+        None: {}
+    }
+    const wanted = texts.Lower(id)
+    const apps = sinty.DesktopApps()
+    var matched = ""
+    apps.Each(fn(position i32, app sinty.DesktopApp) void capture(wanted,
+        &matched) {
+        discard position
+        if matched == "" && texts.Lower(app.Id) == wanted {
+            matched = text.Copy(app.Id)
+        }
+    })
+    if matched == "" return .None
+    gio.DesktopAppInfoNew(matched)
+}
+
+fn addEntry(menu plugins.DockMenu, appId String, item sinty.RecentDocument)
+    void {
+    var label = text.Copy(item.DisplayName)
+    const description = texts.Trim(item.Description)
+    if description != "" {
+        label = i18n.Fill2(tr("%s (%s)"), label, description)
+    }
+    const icon = sinty.SymbolicIconForMimeType(item.MimeType)
+    const uri = text.Copy(item.Uri)
+    const app = text.Copy(appId)
+    menu.AddItemIcon(label, icon.Pointer(), fn() void capture($uri, $app) {
+        const problem = sinty.LaunchDesktopAppWithUri(app, uri)
+        if problem != "" {
+            glib.Warning("recent-documents", "cannot open " + uri + ": " +
+                problem)
+        }
+    })
+}
+
+fn populate(menu plugins.DockMenu, request plugins.DockMenuRequest) bool {
+    const app = match findApp(request.AppId) {
+        Some(found): found
+        None: {
+            return false
+        }
+    }
+    if !gio.DesktopAppInfoHasKey(app, desktopKey()) return false
+    if !gio.DesktopAppInfoGetBoolean(app, desktopKey()) return false
+    if !sinty.FileHistoryEnabled() return false
+    var id = app.GetId()
+    if text.EndsWith(id, ".desktop") {
+        id = texts.Slice(id, 0, text.ByteLen(id) - 8)
+    }
+    const items = sinty.RecentDocumentsFor(
+        glib.PathGetBasename(app.GetExecutable()), id, maxItems())
+    if items.Len() == 0 return false
+    items.Each(fn(position i32, item sinty.RecentDocument) void capture(menu,
+        id) {
+        discard position
+        addEntry(menu, id, item)
+    })
+    true
+}
+
+fn activate(instance *void, context *void) void {
+    i18n.BindDomain("singularity-files", i18n.ProgramLocaleDirectory())
+    sinty.SetObjectReference(instance, "context", context)
+    const provider = plugins.NewDockMenuProvider(
+        fn(menu plugins.DockMenu, request plugins.DockMenuRequest) bool {
+            populate(menu, request)
+        })
+    sinty.SetObjectReference(instance, "provider", provider)
+    gobject.Unref(provider)
+    plugins.PluginContextFrom(context, false).AddDockContextMenuProvider(
+        provider)
+}
+
+fn deactivate(instance *void) void {
+    const context = sinty.ObjectPointer(instance, "context")
+    const provider = sinty.ObjectPointer(instance, "provider")
+    if !isNull(context) && !isNull(provider) {
+        const owner = plugins.PluginContextFrom(context, false)
+        owner.RemoveDockContextMenuProvider(provider)
+    }
+    sinty.ForgetObjectData(instance, "provider")
+    sinty.ForgetObjectData(instance, "context")
+}
+
+extern c fn recentActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_recent_activate {
+    activate(instance, context)
+}
+
+extern c fn recentDeactivate(
+    instance *void
+) void as singularity_plugin_recent_deactivate {
+    deactivate(instance)
+}
+
+extern c fn recentSettingsWidget(
+    instance *void
+) *void as singularity_plugin_recent_settings {
+    discard instance
+    // SAFETY: null tells the shell the plugin has no settings page.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn recentIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_recent_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = recentActivate
+    const deact extern c fn(*void) void = recentDeactivate
+    const settings extern c fn(*void) *void = recentSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = recentIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "RecentDocumentsPlugin",
+        pointerAddress(init)
+    )
+}

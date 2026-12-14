@@ -1,0 +1,423 @@
+package singularity.plugin.camera_indicator
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sinty.system as system
+import sit
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.parse
+import std.text
+import texts
+
+fn devicePrefix() String { "/dev/video" }
+
+fn tr(message String) String {
+    i18n.TrIn("singularity-camera", message)
+}
+
+struct cameraUser implements col.Cloner<cameraUser> {
+    pid i32
+    name String
+    icon String
+    desktopId String
+
+    fn Clone(self) cameraUser {
+        cameraUser {
+            pid = self.pid
+            name = text.Copy(self.name)
+            icon = text.Copy(self.icon)
+            desktopId = text.Copy(self.desktopId)
+        }
+    }
+}
+
+fn iconText(icon Option<gio.Icon>) String {
+    match icon {
+        Some(found): found.ToString()
+        None: ""
+    }
+}
+
+fn userFromApp(pid i32, app sinty.DesktopApp) cameraUser {
+    const icon = iconText(app.Icon)
+    cameraUser {
+        pid = pid
+        name = text.Copy(app.Name)
+        icon = icon
+        desktopId = text.Copy(app.Id)
+    }
+}
+
+fn namedUser(pid i32, name String) cameraUser {
+    var shown = text.Copy(name)
+    if shown == "" {
+        shown = tr("Unknown app")
+    }
+    cameraUser {
+        pid = pid
+        name = shown
+        icon = ""
+        desktopId = ""
+    }
+}
+
+fn hasDevices(prefix String) bool {
+    const folder = glib.PathGetDirname(prefix)
+    const base = glib.PathGetBasename(prefix)
+    const names = sinty.FolderNames(folder)
+    var index = 0
+    while index < names.Len() {
+        if text.StartsWith(names.At(index), base) return true
+        index += 1
+    }
+    false
+}
+
+fn holdsDevice(pid String, prefix String) bool {
+    const folder = "/proc/" + pid + "/fd"
+    const descriptors = sinty.FolderNames(folder)
+    var index = 0
+    while index < descriptors.Len() {
+        match glib.FileReadLink(folder + "/" + descriptors.At(index)) {
+            Ok(target): {
+                if text.StartsWith(target, prefix) return true
+            }
+            Err(_): {}
+        }
+        index += 1
+    }
+    false
+}
+
+fn isDigits(name String) bool {
+    if name == "" return false
+    const first = texts.ByteAt(name, 0)
+    first >= 48 && first <= 57
+}
+
+fn scanUsers(prefix String, self i32) texts.List {
+    var pids = texts.NewList()
+    const entries = sinty.FolderNames("/proc")
+    var index = 0
+    while index < entries.Len() {
+        const entry = entries.At(index)
+        index += 1
+        if !isDigits(entry) continue
+        if entry == format.I32(self) continue
+        if holdsDevice(entry, prefix) {
+            pids.Append($entry)
+        }
+    }
+    pids
+}
+
+fn isMediaServer(pid i32) bool {
+    const command = sinty.ProcessCommandName(pid)
+    command == "pipewire" || command == "wireplumber" ||
+        command == "pipewire-media-session"
+}
+
+fn describe(pid i32) cameraUser {
+    match sinty.DesktopAppForProcess(pid) {
+        Some(app): userFromApp(pid, app)
+        None: {
+            var command = sinty.ProcessCommandName(pid)
+            if command == "" {
+                command = sinty.ProcessExecutableName(pid)
+            }
+            namedUser(pid, command)
+        }
+    }
+}
+
+fn describeClient(client system.CameraClient) cameraUser {
+    if client.AppId != "" {
+        match sinty.DesktopAppForId(client.AppId + ".desktop") {
+            Some(app): {
+                return userFromApp(client.Pid, app)
+            }
+            None: {}
+        }
+    }
+    if client.Pid > 0 && sinty.IsFolder("/proc/" + format.I32(client.Pid)) {
+        const user = describe(client.Pid)
+        if user.desktopId != "" || client.Name == "" return user
+    }
+    if client.Binary != "" {
+        match sinty.DesktopAppForExecutable(client.Binary) {
+            Some(app): {
+                return userFromApp(client.Pid, app)
+            }
+            None: {}
+        }
+    }
+    namedUser(client.Pid, client.Name)
+}
+
+fn collectUsers(prefix String, self i32) col.Vec<cameraUser> {
+    var users = col.NewVec<cameraUser>()
+    const pids = scanUsers(prefix, self)
+    var throughServer = false
+    var index = 0
+    while index < pids.Len() {
+        const pid = parse.I32(pids.At(index)) else {
+            index += 1
+            continue
+        }
+        index += 1
+        if isMediaServer(pid) {
+            throughServer = true
+            continue
+        }
+        users.Push(describe(pid))
+    }
+    if !throughServer return users
+    const clients = system.CameraClientsNow()
+    clients.Each(fn(position i32, client system.CameraClient) void capture(
+            &users
+        ) {
+            discard position
+            users.Push(describeClient(client))
+        })
+    users
+}
+
+fn stopPolling(owner *void) void {
+    const timer = sinty.ObjectNumber(owner, "poll-timer", 0.0)
+    if timer > 0.0 {
+        discard glib.SourceRemove(sinty.RoundToUnsigned(timer))
+    }
+    sinty.SetObjectNumber(owner, "poll-timer", 0.0)
+}
+
+fn syncFallback(owner *void) void {
+    if sinty.DeviceUseWatchFrom(sinty.ObjectPointer(owner, "watch")).Complete() {
+        stopPolling(owner)
+        return
+    }
+    if sinty.ObjectNumber(owner, "poll-timer", 0.0) > 0.0 return
+    const timer = glib.TimeoutAddFull(0, 3000, fn() bool capture(owner) {
+        poll(owner)
+        true
+    })
+    sinty.SetObjectNumber(owner, "poll-timer", sinty.FloatOfUnsigned(timer))
+}
+
+fn poll(owner *void) void {
+    if !hasDevices(devicePrefix()) {
+        update(owner, col.NewVec<cameraUser>())
+        return
+    }
+    const self = sinty.ProcessId()
+    const held = gobject.ObjectFrom(owner, false)
+    discard sinty.RunWithResult<col.Vec<cameraUser>>(
+        fn() col.Vec<cameraUser> capture(self) {
+            collectUsers(devicePrefix(), self)
+        },
+        fn(users col.Vec<cameraUser>) void capture($held) {
+            const current = held.Pointer()
+            if sinty.ObjectText(current, "stopped") == "1" return
+            update(current, users)
+        }
+    )
+}
+
+fn clearList(list sit.Box) void {
+    var running = true
+    while running {
+        match list.GetFirstChild() {
+            Some(child): list.Remove(child)
+            None: {
+                running = false
+            }
+        }
+    }
+}
+
+fn userRow(user cameraUser) sit.Box {
+    const row = sit.NewBox(.Horizontal, 10)
+    var image = sit.NewImageFromIconName("application-x-executable")
+    if user.icon != "" {
+        match sinty.IconForString(user.icon) {
+            Some(icon): {
+                image = sit.NewImageFromGicon(icon)
+            }
+            None: {}
+        }
+    }
+    image.SetPixelSize(32)
+    row.Append(image)
+    const label = sit.NewLabel(user.name)
+    label.SetXalign(0.0)
+    label.SetHexpand(true)
+    row.Append(label)
+    row
+}
+
+fn update(owner *void, users col.Vec<cameraUser>) void {
+    var key = ""
+    users.Each(fn(position i32, user cameraUser) void capture(&key) {
+        discard position
+        key += format.I32(user.pid) + ":" + user.name + ","
+    })
+    if key == sinty.ObjectText(owner, "last-key") return
+    sinty.SetObjectText(owner, "last-key", key)
+    const indicator = sit.BoxFrom(owner, false)
+    indicator.SetVisible(users.Len() > 0)
+    const list = sit.BoxFrom(sinty.ObjectPointer(owner, "list"), false)
+    clearList(list)
+    var seen = texts.NewList()
+    users.Each(fn(position i32, user cameraUser) void capture(&seen, list) {
+        discard position
+        if seen.Contains(user.name) return
+        seen.Append(text.Copy(user.name))
+        list.Append(userRow(user))
+    })
+    if users.Len() == 0 return
+    const button = sit.MenuButtonFrom(sinty.ObjectPointer(owner, "button"),
+        false)
+    button.SetTooltipText(i18n.Fill1(tr("Camera in use by %s"),
+        texts.Join(seen, ", ")))
+}
+
+fn newIndicator() sit.Box {
+    const indicator = sit.NewBox(.Horizontal, 0)
+    const owner = indicator.Pointer()
+    const button = sit.NewMenuButton()
+    button.AddCssClass("flat")
+    button.AddCssClass("panel-button")
+    indicator.Append(button)
+    indicator.SetVisible(false)
+    button.SetTooltipText(tr("Camera in use"))
+
+    const dot = sinty.NewDrawingArea(
+        fn(canvas sinty.Canvas, width i32, height i32) void {
+            const w = f64.From(width)
+            const h = f64.From(height)
+            var radius = w
+            if h < radius {
+                radius = h
+            }
+            canvas.Arc(w / 2.0, h / 2.0, radius / 2.0, 0.0, 2.0 * 3.141592653589793)
+            canvas.SetColor(0.96, 0.47, 0.0, 1.0)
+            canvas.Fill()
+        }
+    )
+    sit.DrawingAreaFrom(dot.Pointer(), false).SetContentWidth(10)
+    sit.DrawingAreaFrom(dot.Pointer(), false).SetContentHeight(10)
+    dot.SetValign(.Center)
+    const icon = sit.NewImageFromIconName("camera-web-symbolic")
+    const box = sit.NewBox(.Horizontal, 6)
+    box.Append(dot)
+    box.Append(icon)
+    button.SetChild(box)
+
+    const content = sit.NewBox(.Vertical, 8)
+    content.SetMarginStart(12)
+    content.SetMarginEnd(12)
+    content.SetMarginTop(10)
+    content.SetMarginBottom(10)
+    const title = sit.NewLabel(tr("Camera in use"))
+    title.AddCssClass("heading")
+    title.SetXalign(0.0)
+    content.Append(title)
+    const list = sit.NewBox(.Vertical, 6)
+    content.Append(list)
+    const pop = sit.NewPopover()
+    pop.SetChild(content)
+    button.SetPopover(pop)
+
+    sinty.SetObjectPointer(owner, "button", button.Pointer())
+    sinty.SetObjectPointer(owner, "list", list.Pointer())
+    const watch = sinty.WatchDeviceUse(devicePrefix(), fn() void capture(
+            owner
+        ) {
+            poll(owner)
+            syncFallback(owner)
+        })
+    sinty.SetObjectReference(owner, "watch", watch.State.Pointer())
+    syncFallback(owner)
+    poll(owner)
+    indicator
+}
+
+fn stopIndicator(owner *void) void {
+    sinty.SetObjectText(owner, "stopped", "1")
+    sinty.DeviceUseWatchFrom(sinty.ObjectPointer(owner, "watch")).Stop()
+    stopPolling(owner)
+}
+
+fn activate(instance *void, context *void) void {
+    i18n.BindDomain("singularity-camera", i18n.ProgramLocaleDirectory())
+    sinty.SetObjectReference(instance, "context", context)
+    const indicator = newIndicator()
+    sinty.SetObjectReference(instance, "indicator", indicator.Pointer())
+    plugins.PluginContextFrom(context, false).AddPanelWidget(
+        indicator.Pointer(), sit.AlignValue(.End))
+}
+
+fn deactivate(instance *void) void {
+    const indicator = sinty.ObjectPointer(instance, "indicator")
+    const context = sinty.ObjectPointer(instance, "context")
+    if !isNull(indicator) {
+        stopIndicator(indicator)
+        if !isNull(context) {
+            plugins.PluginContextFrom(context, false).RemovePanelWidget(
+                indicator)
+        }
+    }
+    sinty.ForgetObjectData(instance, "indicator")
+    sinty.ForgetObjectData(instance, "context")
+}
+
+extern c fn cameraActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_camera_activate {
+    activate(instance, context)
+}
+
+extern c fn cameraDeactivate(
+    instance *void
+) void as singularity_plugin_camera_deactivate {
+    deactivate(instance)
+}
+
+extern c fn cameraSettingsWidget(
+    instance *void
+) *void as singularity_plugin_camera_settings {
+    discard instance
+    // SAFETY: null tells the shell the plugin has no settings page.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn cameraIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_camera_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = cameraActivate
+    const deact extern c fn(*void) void = cameraDeactivate
+    const settings extern c fn(*void) *void = cameraSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = cameraIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "CameraIndicatorPlugin",
+        pointerAddress(init)
+    )
+}

@@ -1,0 +1,400 @@
+package singularity.plugin.qrcodes
+
+import sinty
+import sinty.i18n as i18n
+import sinty.network as network
+import sinty.plugins as plugins
+import sinty.qr as qr
+import sit
+import sit.display as display
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.text
+
+fn appId() String { "dev.sinty.qrcodes" }
+
+fn visibleSeconds() i32 { 30 }
+
+fn tr(message String) String {
+    i18n.TrIn("singularity-qrcodes", message)
+}
+
+struct shareReading {
+    Ssid String
+    Payload String
+    Problem String
+}
+
+fn readingFailed(problem String) shareReading {
+    shareReading {
+        Ssid = ""
+        Payload = ""
+        Problem = text.Copy(problem)
+    }
+}
+
+fn unavailableText(saved bool) String {
+    if saved {
+        return tr("NetworkManager is not running, so QR Codes cannot read the saved Wi-Fi networks.")
+    }
+    tr("NetworkManager is not running, so QR Codes cannot read the current Wi-Fi network.")
+}
+
+fn failureText(failure network.WifiCredentialsFailure, saved bool) String {
+    match failure.Kind {
+        Unavailable: unavailableText(saved)
+        NotConnected: tr("Not connected to Wi-Fi.")
+        NotWireless: tr("The active connection is not a Wi-Fi network.")
+        NotSaved: i18n.Fill1(tr("%s is not saved on this computer."),
+            failure.Detail)
+        Nameless: tr("The network has no name.")
+        Enterprise: i18n.Fill1(
+            tr("%s uses a company sign-in, which cannot be shared as a code."),
+            failure.Detail)
+        Denied: tr("Not authorized to add network connections.")
+        Failed: text.Copy(failure.Detail)
+    }
+}
+
+fn secretText(found network.WifiCredentials) String {
+    match found.SecretProblem {
+        None: ""
+        Cancelled: tr("The password request was cancelled.")
+        NotSaved: i18n.Fill1(
+            tr("The password of %s is not saved on this computer."), found.Ssid)
+        Denied: i18n.Fill1(tr("Not authorized to see the password of %s."),
+            found.Ssid)
+        Failed: text.Copy(found.SecretDetail)
+    }
+}
+
+fn readShare(ssid String) shareReading {
+    const saved = ssid != ""
+    const read = if saved {
+        network.ReadSavedWifiCredentials(ssid)
+    } else { network.ReadCurrentWifiCredentials() }
+    match read {
+        Ok(found): {
+            const problem = secretText(found)
+            if problem != "" && found.Security != "nopass" &&
+                found.Password == "" {
+                return readingFailed(problem)
+            }
+            return shareReading {
+                Ssid = text.Copy(found.Ssid)
+                Payload = qr.WifiPayload(found.Ssid, found.Security,
+                    found.Password, found.Hidden)
+                Problem = ""
+            }
+        }
+        Err(failure): { return readingFailed(failureText(failure, saved)) }
+    }
+}
+
+fn pageSerial(page *void) f64 {
+    sinty.ObjectNumber(page, "qr-serial", 0.0)
+}
+
+fn bumpSerial(page *void) f64 {
+    const serial = pageSerial(page) + 1.0
+    sinty.SetObjectNumber(page, "qr-serial", serial)
+    serial
+}
+
+fn pageStack(page *void) sit.Stack {
+    sit.StackFrom(sinty.ObjectPointer(page, "qr-stack"), false)
+}
+
+fn pageLabel(page *void, key String) sit.Label {
+    sit.LabelFrom(sinty.ObjectPointer(page, key), false)
+}
+
+fn stopTimer(page *void) void {
+    const timer = sinty.ObjectNumber(page, "qr-timer", 0.0)
+    if timer == 0.0 return
+    const id = u32.From(timer) else {
+        return
+    }
+    discard glib.SourceRemove(id)
+    sinty.SetObjectNumber(page, "qr-timer", 0.0)
+}
+
+fn conceal(page *void) void {
+    if isNull(sinty.ObjectPointer(page, "qr-stack")) return
+    stopTimer(page)
+    const picture = sit.PictureFrom(sinty.ObjectPointer(page, "qr-picture"),
+        false)
+    picture.SetPaintable(display.PaintableFromNullable(
+        sinty.NullObjectPointer()))
+    pageLabel(page, "qr-network").SetLabel("")
+    pageStack(page).SetVisibleChildName("intro")
+}
+
+fn fail(page *void, message String) void {
+    const problem = pageLabel(page, "qr-problem")
+    problem.SetLabel(message)
+    problem.SetVisible(true)
+    pageStack(page).SetVisibleChildName("intro")
+}
+
+fn remainingSeconds(page *void) i32 {
+    const left = i32.From(sinty.ObjectNumber(page, "qr-remaining", 0.0)) else {
+        return 0
+    }
+    left
+}
+
+fn updateCountdown(page *void) void {
+    const left = remainingSeconds(page)
+    pageLabel(page, "qr-countdown").SetLabel(i18n.Fill1(
+        i18n.TrNIn("singularity-qrcodes", "Hidden in %d second",
+            "Hidden in %d seconds", left), format.I32(left)))
+}
+
+fn moduleFor(code qr.Code, target i32) i32 {
+    var module = target / (code.Size + qr.Quiet() * 2)
+    if module < 4 { module = 4 }
+    module
+}
+
+fn showCode(page *void, reading shareReading) void {
+    const code = match qr.EncodeText(reading.Payload, .Medium, -1) {
+        Ok(found): { found }
+        Err(error): {
+            fail(page, qr.DescribeError(error))
+            return
+        }
+    }
+    const surface = qr.ToSurface(code, moduleFor(code, 440))
+    const texture = match display.NewTextureFromSurface(surface) {
+        Ok(found): { found }
+        Err(_): {
+            fail(page, tr("The code could not be drawn."))
+            return
+        }
+    }
+    const picture = sit.PictureFrom(sinty.ObjectPointer(page, "qr-picture"), false)
+    picture.SetPaintable(texture)
+    pageLabel(page, "qr-network").SetLabel(reading.Ssid)
+    pageStack(page).SetVisibleChildName("shown")
+    sinty.SetObjectNumber(page, "qr-remaining", f64.From(visibleSeconds()))
+    updateCountdown(page)
+    stopTimer(page)
+    const timer = glib.TimeoutAddSecondsFull(0, 1, fn() bool capture(page) {
+        const left = remainingSeconds(page) - 1
+        sinty.SetObjectNumber(page, "qr-remaining", f64.From(left))
+        if left <= 0 {
+            sinty.SetObjectNumber(page, "qr-timer", 0.0)
+            conceal(page)
+            return false
+        }
+        updateCountdown(page)
+        true
+    })
+    sinty.SetObjectNumber(page, "qr-timer", f64.From(timer))
+}
+
+fn reveal(page *void) void {
+    const mine = bumpSerial(page)
+    pageLabel(page, "qr-problem").SetVisible(false)
+    pageStack(page).SetVisibleChildName("busy")
+    const ssid = text.Copy(sinty.ObjectText(page, "qr-ssid"))
+    const held = sit.BoxFrom(page, false)
+    discard sinty.RunWithResult<shareReading>(
+        fn() shareReading capture($ssid) { readShare(ssid) },
+        fn(reading shareReading) void capture($held, mine) {
+            const page = held.Pointer()
+            if isNull(sinty.ObjectPointer(page, "qr-stack")) return
+            if pageSerial(page) != mine return
+            if reading.Problem != "" {
+                fail(page, reading.Problem)
+                return
+            }
+            showCode(page, reading)
+        })
+}
+
+fn introText(ssid String) String {
+    if ssid != "" {
+        return i18n.Fill1(tr("Show a code that a phone camera can scan to join %s. The code contains the network password."), ssid)
+    }
+    tr("Show a code that a phone camera can scan to join the Wi-Fi network this computer is using. The code contains the network password.")
+}
+
+fn buildPage(ssid String) *void {
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+    box.SetMarginBottom(12)
+    const page = box.Pointer()
+    sinty.SetObjectText(page, "qr-ssid", ssid)
+
+    const stack = sit.NewStack()
+    stack.SetTransitionType(.Crossfade)
+    stack.SetVhomogeneous(false)
+    box.Append(stack)
+
+    const intro = sit.NewBox(.Vertical, 12)
+    const hint = sit.NewLabel(introText(ssid))
+    hint.SetWrap(true)
+    hint.SetWrapMode(.WordChar)
+    hint.SetJustify(.Center)
+    hint.AddCssClass("dim-label")
+    intro.Append(hint)
+    const problem = sit.NewLabel("")
+    problem.SetWrap(true)
+    problem.SetJustify(.Center)
+    problem.SetVisible(false)
+    intro.Append(problem)
+    const show = sit.NewButtonWithLabel(tr("Show Code"))
+    show.AddCssClass("suggested-action")
+    show.SetHalign(.Center)
+    discard show.ConnectClicked(fn() void capture(page) { reveal(page) })
+    intro.Append(show)
+    discard stack.AddNamed(intro, "intro")
+
+    const busy = sit.NewBox(.Vertical, 12)
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    spinner.SetHalign(.Center)
+    busy.Append(spinner)
+    const busyLabel = sit.NewLabel(tr("Reading the Wi-Fi network…"))
+    busyLabel.AddCssClass("dim-label")
+    busy.Append(busyLabel)
+    discard stack.AddNamed(busy, "busy")
+
+    const shown = sit.NewBox(.Vertical, 8)
+    const networkLabel = sit.NewLabel("")
+    networkLabel.AddCssClass("title-4")
+    networkLabel.SetEllipsize(.End)
+    shown.Append(networkLabel)
+    const picture = sit.NewPicture()
+    picture.SetCanShrink(true)
+    picture.SetContentFit(.Contain)
+    picture.SetSizeRequest(220, 220)
+    picture.SetHalign(.Center)
+    shown.Append(picture)
+    const countdown = sit.NewLabel("")
+    countdown.AddCssClass("caption")
+    countdown.AddCssClass("dim-label")
+    shown.Append(countdown)
+    const hide = sit.NewButtonWithLabel(tr("Hide Code"))
+    hide.SetHalign(.Center)
+    discard hide.ConnectClicked(fn() void capture(page) { conceal(page) })
+    shown.Append(hide)
+    discard stack.AddNamed(shown, "shown")
+
+    sinty.SetObjectPointer(page, "qr-stack", stack.Pointer())
+    sinty.SetObjectPointer(page, "qr-problem", problem.Pointer())
+    sinty.SetObjectPointer(page, "qr-network", networkLabel.Pointer())
+    sinty.SetObjectPointer(page, "qr-picture", picture.Pointer())
+    sinty.SetObjectPointer(page, "qr-countdown", countdown.Pointer())
+
+    discard box.ConnectUnmap(fn() void capture(page) {
+        discard bumpSerial(page)
+        conceal(page)
+    })
+    discard box.ConnectDestroy(fn() void capture(page) {
+        discard bumpSerial(page)
+        conceal(page)
+        sinty.ForgetObjectData(page, "qr-stack")
+    })
+    gobject.Own(page, false)
+}
+
+fn openInApp() void {
+    if !sinty.DesktopAppInstalled(appId()) return
+    const problem = sinty.LaunchDesktopAppAction(appId(), "share-wifi")
+    if problem != "" { glib.Warning("qrcodes plugin", problem) }
+}
+
+fn activate(owner *void, context *void) void {
+    i18n.BindDomain("singularity-qrcodes", i18n.ProgramLocaleDirectory())
+    sinty.SetObjectReference(owner, "context", context)
+    sinty.ForgetObjectData(owner, "pending-ssid")
+
+    const tile = plugins.NewQuickTile("dev.sinty.qrcodes.share-wifi",
+        tr("Share Wi-Fi"), "qrcodes-code-symbolic")
+    plugins.QuickTileSetSubtitle(tile, tr("As a QR code"))
+    plugins.QuickTileSetToggleable(tile, false)
+    plugins.QuickTileSetDetailTitle(tile, tr("Share Wi-Fi"))
+    sinty.SetObjectReference(owner, "tile", tile)
+    gobject.Unref(tile)
+    discard plugins.QuickTileConnectClicked(tile, fn() void { openInApp() })
+    plugins.QuickTileSetDetailPage(tile, fn() *void capture(owner) {
+        const ssid = text.Copy(sinty.ObjectText(owner, "pending-ssid"))
+        sinty.ForgetObjectData(owner, "pending-ssid")
+        buildPage(ssid)
+    })
+
+    const pageAction = plugins.NewSettingsPageAction(
+        "dev.sinty.qrcodes.share-network", plugins.SettingsPageWifiNetwork(),
+        tr("Share Network"), "qrcodes-code-symbolic")
+    sinty.SetObjectReference(owner, "wifi-action", pageAction)
+    gobject.Unref(pageAction)
+    discard plugins.SettingsPageActionConnectActivatedFor(pageAction,
+        fn(ssid String) void capture(owner) {
+            sinty.SetObjectText(owner, "pending-ssid", ssid)
+            plugins.QuickTileOpenDetailPage(sinty.ObjectPointer(owner, "tile"))
+        })
+
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.AddQuickTile(tile)
+    ctx.AddSettingsPageAction(pageAction)
+}
+
+fn deactivate(owner *void) void {
+    const context = sinty.ObjectPointer(owner, "context")
+    if isNull(context) return
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.RemoveSettingsPageAction(sinty.ObjectPointer(owner, "wifi-action"))
+    ctx.RemoveQuickTile(sinty.ObjectPointer(owner, "tile"))
+}
+
+extern c fn qrcodesActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_qrcodes_activate {
+    activate(instance, context)
+}
+
+extern c fn qrcodesDeactivate(
+    instance *void
+) void as singularity_plugin_qrcodes_deactivate {
+    deactivate(instance)
+}
+
+extern c fn qrcodesSettingsWidget(
+    instance *void
+) *void as singularity_plugin_qrcodes_settings {
+    discard instance
+    // SAFETY: null tells the shell the plugin has no settings page.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn qrcodesIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_qrcodes_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = qrcodesActivate
+    const deact extern c fn(*void) void = qrcodesDeactivate
+    const settings extern c fn(*void) *void = qrcodesSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = qrcodesIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WifiSharePlugin",
+        pointerAddress(init)
+    )
+}

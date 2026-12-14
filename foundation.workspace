@@ -1,7 +1,12 @@
 format foundation.workspace/v1
+member singularity.plugin.backups_status backups-status
 member singularity.plugin.caffeine caffeine
+member singularity.plugin.camera_indicator camera-indicator
 member singularity.plugin.clipboard_history clipboard-history
+member singularity.plugin.clock_timer_tile clock-timer-tile
+member singularity.plugin.colorpicker colorpicker
 member singularity.plugin.disk_usage disk-usage
+member singularity.plugin.disks_removable disks-removable
 member singularity.plugin.downloads_dock downloads-dock
 member singularity.plugin.emoji_search emoji-search
 member singularity.plugin.example_dock example-dock
@@ -10,8 +15,12 @@ member singularity.plugin.launcher_entry_dock launcher-entry-dock
 member singularity.plugin.media_controls media-controls
 member singularity.plugin.mpris_dock mpris-dock
 member singularity.plugin.notification_test notification-test
+member singularity.plugin.places_dock places-dock
+member playerart playerart
 member singularity.plugin.pomodoro pomodoro
+member singularity.plugin.qrcodes qrcodes
 member singularity.plugin.quick_notes quick-notes
+member singularity.plugin.recent_documents recent-documents
 member singularity.plugin.sensors sensors
 member singularity.plugin.status_monitor status-monitor
 member singularity.plugin.tailscale tailscale
@@ -22,4 +31,3 @@ member singularity.plugin.wallpapers_ocs wallpapers-ocs
 member singularity.plugin.wallpapers_stock wallpapers-stock
 member singularity.plugin.weather weather
 member singularity.plugin.workspaces_indicator workspaces-indicator
-member playerart playerart

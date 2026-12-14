@@ -1,0 +1,569 @@
+package singularity.plugin.clock_timer_tile
+
+import sinty
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+import std.text
+
+fn busName() String { "dev.sinty.clock" }
+
+fn objectPath() String { "/dev/sinty/clock" }
+
+fn timersIface() String { "dev.sinty.Clock.Timers" }
+
+fn defaultSeconds() i32 { 300 }
+
+fn tr(message String) String {
+    i18n.TrIn("singularity-clock", message)
+}
+
+fn twoDigits(value i64) String {
+    if value < 10 return "0" + format.I64(value)
+    format.I64(value)
+}
+
+fn wholeSeconds(usec i64) i64 {
+    if usec <= 0 return 0
+    (usec + 999999) / 1000000
+}
+
+fn countdownText(usec i64) String {
+    const total = wholeSeconds(usec)
+    const hours = total / 3600
+    const minutes = (total / 60) % 60
+    const seconds = total % 60
+    if hours > 0 {
+        return format.I64(hours) + ":" + twoDigits(minutes) + ":" +
+            twoDigits(seconds)
+    }
+    twoDigits(minutes) + ":" + twoDigits(seconds)
+}
+
+fn compactText(usec i64) String {
+    const total = wholeSeconds(usec)
+    const hours = total / 3600
+    const minutes = (total / 60) % 60
+    const seconds = total % 60
+    if hours > 0 {
+        return format.I64(hours) + ":" + twoDigits(minutes) + ":" +
+            twoDigits(seconds)
+    }
+    format.I64(minutes) + ":" + twoDigits(seconds)
+}
+
+fn storedInt(owner *void, key String) i64 {
+    const value = i64.From(sinty.ObjectNumber(owner, key, 0)) else {
+        return 0
+    }
+    value
+}
+
+fn storeInt(owner *void, key String, value i64) void {
+    const number = f64.From(value) else { return }
+    sinty.SetObjectNumber(owner, key, number)
+}
+
+fn storedId(owner *void, key String) u32 {
+    const id = u32.From(storedInt(owner, key)) else { return 0 }
+    id
+}
+
+fn statusOf(owner *void) String {
+    sinty.ObjectText(owner, "status")
+}
+
+fn leftUsec(owner *void) i64 {
+    const status = statusOf(owner)
+    if status == "running" {
+        const left = storedInt(owner, "end-time") - glib.GetRealTime()
+        if left < 0 return 0
+        return left
+    }
+    if status == "paused" {
+        const left = storedInt(owner, "remaining")
+        if left < 0 return 0
+        return left
+    }
+    0
+}
+
+fn phaseText(owner *void) String {
+    const kind = sinty.ObjectText(owner, "kind")
+    if kind == "focus" return tr("Focus")
+    if kind == "short-break" return tr("Short Break")
+    if kind == "long-break" return tr("Long Break")
+    tr("Timer")
+}
+
+fn kindIcon(owner *void) String {
+    const kind = sinty.ObjectText(owner, "kind")
+    if kind == "focus" return "singularity-pomodoro-symbolic"
+    if kind == "short-break" || kind == "long-break" {
+        return "singularity-pomodoro-break-symbolic"
+    }
+    "alarm-symbolic"
+}
+
+fn isClosed(owner *void) bool {
+    sinty.ObjectHas(owner, "closed")
+}
+
+fn callTimer(method String, parameters sinty.Variant) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.Call(busName(), objectPath(), timersIface(), method, parameters,
+        20000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            if problem != "" {
+                glib.Warning("clock timer tile", problem)
+            }
+        }
+    )
+}
+
+fn callAction(actionName String, parameter sinty.Variant) void {
+    sinty.ActivateRemoteAction(busName(), objectPath(), actionName,
+        .Some(parameter.Copy()), 20000,
+        fn(done bool) void {
+            if !done {
+                glib.Warning("clock timer tile", "Clock did not open")
+            }
+        }
+    )
+}
+
+fn onTileClicked(owner *void) void {
+    if statusOf(owner) == "idle" {
+        callTimer("Start",
+            sinty.VariantTuple1(sinty.VariantInt32(defaultSeconds())))
+        return
+    }
+    const id = sinty.ObjectText(owner, "timer-id")
+    callTimer("Cancel", sinty.VariantTuple1(sinty.VariantText(id)))
+}
+
+fn setState(
+    owner *void,
+    id String,
+    kind String,
+    status String,
+    end i64,
+    left i64,
+    total i64
+) void {
+    sinty.SetObjectText(owner, "timer-id", id)
+    sinty.SetObjectText(owner, "kind", kind)
+    sinty.SetObjectText(owner, "status", status)
+    storeInt(owner, "end-time", end)
+    storeInt(owner, "remaining", left)
+    storeInt(owner, "duration", total)
+    syncTick(owner, status == "running")
+    updateViews(owner)
+    refreshDetail(owner)
+}
+
+fn syncTick(owner *void, running bool) void {
+    const tick = storedId(owner, "tick")
+    if running {
+        if tick != 0 return
+        const source = glib.TimeoutAddFull(0, 250,
+            fn() bool capture(owner) {
+                updateViews(owner)
+                true
+            }
+        )
+        storeInt(owner, "tick", i64.From(source))
+        return
+    }
+    if tick == 0 return
+    discard glib.SourceRemove(tick)
+    storeInt(owner, "tick", 0)
+}
+
+fn setIdle(owner *void) void {
+    setState(owner, "main", "timer", "idle", 0, 0, 0)
+}
+
+fn applyEntry(owner *void, entry sinty.Variant) void {
+    setState(owner, entry.At(0).Text(), entry.At(1).Text(),
+        entry.At(2).Text(), entry.At(3).Int64(), entry.At(4).Int64(),
+        entry.At(5).Int64())
+}
+
+fn fetchState(owner *void) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    const held = gobject.Ref(owner)
+    bus.CallWith(busName(), objectPath(), timersIface(), "ListTimers",
+        sinty.VariantTuple0(), sinty.BusCallNoAutoStart(), 5000,
+        fn(reply Option<sinty.Variant>, problem String) void capture(held) {
+            if !isClosed(held) {
+                match reply {
+                    Some(found): {
+                        const list = found.At(0)
+                        if list.Len() == 0 {
+                            setIdle(held)
+                        } else {
+                            applyEntry(held, list.At(0))
+                        }
+                    }
+                    None: {
+                        glib.Debug("clock timer tile", problem)
+                        setIdle(held)
+                    }
+                }
+            }
+            gobject.Unref(held)
+        }
+    )
+}
+
+fn tileSubtitle(owner *void, status String, left String) String {
+    if status == "running" {
+        return i18n.Fill2(tr("%s, %s left"), phaseText(owner), left)
+    }
+    if status == "paused" return i18n.Fill1(tr("%s, paused"), left)
+    tr("5 minutes")
+}
+
+fn updateViews(owner *void) void {
+    const status = statusOf(owner)
+    const active = status != "idle"
+    const left = compactText(leftUsec(owner))
+    const tile = sinty.ObjectPointer(owner, "tile")
+    plugins.QuickTileSetActive(tile, active)
+    plugins.QuickTileSetSubtitle(tile, tileSubtitle(owner, status, left))
+
+    const indicator = sit.ButtonFrom(sinty.ObjectPointer(owner, "indicator"),
+        false)
+    indicator.SetVisible(active)
+    const indicatorLabel = sit.LabelFrom(
+        sinty.ObjectPointer(owner, "indicator-label"), false)
+    indicatorLabel.SetLabel(left)
+    const indicatorIcon = sit.ImageFrom(
+        sinty.ObjectPointer(owner, "indicator-icon"), false)
+    indicatorIcon.SetFromIconName(kindIcon(owner))
+    if status == "paused" {
+        indicator.AddCssClass("paused")
+    } else {
+        indicator.RemoveCssClass("paused")
+    }
+    var template = tr("%s, %s left")
+    if status == "paused" {
+        template = tr("%s paused, %s left")
+    }
+    const a11y = i18n.Fill2(template, phaseText(owner), left)
+    indicator.SetTooltipText(a11y)
+    sit.UpdateAccessibleText(indicator, .Label, a11y)
+
+    const detailLabel = sinty.ObjectPointer(owner, "detail-label")
+    if !isNull(detailLabel) {
+        const label = sit.LabelFrom(detailLabel, false)
+        if active {
+            label.SetLabel(countdownText(leftUsec(owner)))
+        } else {
+            label.SetLabel(tr("Choose how long"))
+        }
+    }
+    const detailPhase = sinty.ObjectPointer(owner, "detail-phase")
+    if !isNull(detailPhase) {
+        const phase = sit.LabelFrom(detailPhase, false)
+        phase.SetVisible(active)
+        if status == "paused" {
+            phase.SetLabel(i18n.Fill1(tr("%s, paused"), phaseText(owner)))
+        } else {
+            phase.SetLabel(phaseText(owner))
+        }
+    }
+}
+
+fn refreshDetail(owner *void) void {
+    const controlsPointer = sinty.ObjectPointer(owner, "detail-controls")
+    if isNull(controlsPointer) return
+    const controls = sit.BoxFrom(controlsPointer, false)
+    var child = controls.GetFirstChild()
+    while true {
+        match child {
+            Some(found): controls.Remove(found)
+            None: { break }
+        }
+        child = controls.GetFirstChild()
+    }
+    const status = statusOf(owner)
+    controls.SetVisible(status != "idle")
+    if status == "idle" return
+
+    var pauseLabel = tr("Pause")
+    if status == "paused" {
+        pauseLabel = tr("Resume")
+    }
+    const pause = sit.NewButtonWithLabel(pauseLabel)
+    pause.AddCssClass("pill")
+    discard pause.ConnectClicked(fn() void capture(owner) {
+        const id = sinty.ObjectText(owner, "timer-id")
+        var method = "Pause"
+        if statusOf(owner) == "paused" {
+            method = "Resume"
+        }
+        callTimer(method, sinty.VariantTuple1(sinty.VariantText(id)))
+    })
+    controls.Append(pause)
+
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    cancel.AddCssClass("pill")
+    cancel.AddCssClass("destructive-action")
+    discard cancel.ConnectClicked(fn() void capture(owner) {
+        const id = sinty.ObjectText(owner, "timer-id")
+        callTimer("Cancel", sinty.VariantTuple1(sinty.VariantText(id)))
+    })
+    controls.Append(cancel)
+}
+
+fn presetButton(owner *void, minutes i32) sit.Button {
+    const button = sit.NewButtonWithLabel(
+        i18n.Fill1(tr("%d min"), format.I32(minutes)))
+    button.AddCssClass("pill")
+    button.SetHexpand(true)
+    const seconds = minutes * 60
+    discard button.ConnectClicked(fn() void capture(owner, seconds) {
+        callTimer("Start",
+            sinty.VariantTuple1(sinty.VariantInt32(seconds)))
+    })
+    button
+}
+
+fn buildDetail(owner *void) *void {
+    const box = sit.NewBox(.Vertical, 16)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+
+    const phase = sit.NewLabel("")
+    phase.AddCssClass("dim-label")
+    box.Append(phase)
+    const label = sit.NewLabel("")
+    label.AddCssClass("title-1")
+    label.AddCssClass("numeric")
+    box.Append(label)
+
+    const controls = sit.NewBox(.Horizontal, 8)
+    controls.SetHalign(.Center)
+    box.Append(controls)
+
+    const pomodoro = sit.NewButton()
+    pomodoro.AddCssClass("pill")
+    pomodoro.AddCssClass("suggested-action")
+    pomodoro.SetHalign(.Center)
+    const pomodoroBox = sit.NewBox(.Horizontal, 8)
+    pomodoroBox.Append(sit.NewImageFromIconName("singularity-pomodoro-symbolic"))
+    pomodoroBox.Append(sit.NewLabel(tr("Start Pomodoro")))
+    pomodoro.SetChild(pomodoroBox)
+    pomodoro.SetTooltipText(tr("Focus sessions with short breaks in between"))
+    discard pomodoro.ConnectClicked(fn() void capture(owner) {
+        callTimer("StartPomodoro", sinty.VariantTuple0())
+    })
+    box.Append(pomodoro)
+
+    const presets = sit.NewGrid()
+    presets.SetColumnHomogeneous(true)
+    presets.SetColumnSpacing(6)
+    presets.SetRowSpacing(6)
+    const minutes = [1, 3, 5, 10, 15, 20, 30, 60]
+    var index usize = 0
+    var cell i32 = 0
+    while index < 8 {
+        presets.Attach(presetButton(owner, minutes[index]), cell % 4,
+            cell / 4, 1, 1)
+        index += 1
+        cell += 1
+    }
+    box.Append(presets)
+
+    const open = sit.NewButtonWithLabel(tr("Open Clock"))
+    open.SetHalign(.Center)
+    discard open.ConnectClicked(fn() void {
+        callAction("open-view", sinty.VariantText("timer"))
+    })
+    box.Append(open)
+
+    sinty.SetObjectPointer(owner, "detail-label", label.Pointer())
+    sinty.SetObjectPointer(owner, "detail-phase", phase.Pointer())
+    sinty.SetObjectPointer(owner, "detail-controls", controls.Pointer())
+    discard box.ConnectDestroy(fn() void capture(owner) {
+        sinty.ForgetObjectData(owner, "detail-label")
+        sinty.ForgetObjectData(owner, "detail-phase")
+        sinty.ForgetObjectData(owner, "detail-controls")
+    })
+    updateViews(owner)
+    refreshDetail(owner)
+    gobject.Own(box.Pointer(), false)
+}
+
+fn buildIndicator(owner *void) void {
+    const indicator = sit.NewButton()
+    indicator.SetHasFrame(false)
+    indicator.SetValign(.Center)
+    indicator.SetVisible(false)
+    indicator.AddCssClass("system-pill-button")
+    indicator.AddCssClass("clock-timer-indicator")
+    const box = sit.NewBox(.Horizontal, 6)
+    const icon = sit.NewImageFromIconName("alarm-symbolic")
+    const label = sit.NewLabel("")
+    label.AddCssClass("numeric")
+    box.Append(icon)
+    box.Append(label)
+    indicator.SetChild(box)
+    discard indicator.ConnectClicked(fn() void capture(owner) {
+        plugins.QuickTileOpenDetailPage(sinty.ObjectPointer(owner, "tile"))
+    })
+    sinty.SetObjectReference(owner, "indicator", indicator.Pointer())
+    sinty.SetObjectReference(owner, "indicator-icon", icon.Pointer())
+    sinty.SetObjectReference(owner, "indicator-label", label.Pointer())
+}
+
+fn ensureStyle() void {
+    if sinty.ObjectHas(sinty.MainState(), "clock-timer-tile-style") return
+    sinty.SetObjectText(sinty.MainState(), "clock-timer-tile-style", "yes")
+    sinty.LoadCss(".clock-timer-indicator.paused label { opacity: 0.6; }")
+}
+
+fn watchClock(owner *void) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    const changed = bus.Subscribe(busName(), timersIface(), "Changed",
+        objectPath(), "",
+        fn(sender String, parameters sinty.Variant) void capture(owner) {
+            discard sender
+            if !parameters.Is("(sssxxx)") return
+            applyEntry(owner, parameters)
+        }
+    )
+    storeInt(owner, "subscription", i64.From(changed))
+    const watch = bus.WatchName(busName(), fn(present bool) void capture(owner) {
+        if present {
+            fetchState(owner)
+            return
+        }
+        setIdle(owner)
+    })
+    storeInt(owner, "watch", i64.From(watch))
+    fetchState(owner)
+}
+
+fn activate(owner *void, context *void) void {
+    sinty.ForgetObjectData(owner, "closed")
+    i18n.BindDomain("singularity-clock", i18n.ProgramLocaleDirectory())
+    ensureStyle()
+    sinty.SetObjectReference(owner, "context", context)
+    sinty.SetObjectText(owner, "timer-id", "main")
+    sinty.SetObjectText(owner, "kind", "timer")
+    sinty.SetObjectText(owner, "status", "idle")
+
+    const tile = plugins.NewQuickTile("dev.sinty.clock.timer", tr("Timer"),
+        "alarm-symbolic")
+    plugins.QuickTileSetToggleable(tile, false)
+    plugins.QuickTileSetDetailTitle(tile, tr("Timer"))
+    sinty.SetObjectReference(owner, "tile", tile)
+    gobject.Unref(tile)
+    discard plugins.QuickTileConnectClicked(tile, fn() void capture(owner) {
+        onTileClicked(owner)
+    })
+    plugins.QuickTileSetDetailPage(tile, fn() *void capture(owner) {
+        buildDetail(owner)
+    })
+    buildIndicator(owner)
+
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.AddQuickTile(tile)
+    ctx.AddPanelWidget(sinty.ObjectPointer(owner, "indicator"),
+        sit.AlignValue(.End))
+    updateViews(owner)
+    watchClock(owner)
+}
+
+fn deactivate(owner *void) void {
+    sinty.SetObjectText(owner, "closed", "yes")
+    const tick = storedId(owner, "tick")
+    if tick != 0 {
+        discard glib.SourceRemove(tick)
+        storeInt(owner, "tick", 0)
+    }
+    match sinty.SessionBus() {
+        Some(bus): {
+            const watch = storedId(owner, "watch")
+            if watch != 0 { bus.Unsubscribe(watch) }
+            const changed = storedId(owner, "subscription")
+            if changed != 0 { bus.Unsubscribe(changed) }
+        }
+        None: {}
+    }
+    storeInt(owner, "watch", 0)
+    storeInt(owner, "subscription", 0)
+    const context = sinty.ObjectPointer(owner, "context")
+    if isNull(context) return
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.RemoveQuickTile(sinty.ObjectPointer(owner, "tile"))
+    ctx.RemovePanelWidget(sinty.ObjectPointer(owner, "indicator"))
+    sinty.ForgetObjectData(owner, "detail-label")
+    sinty.ForgetObjectData(owner, "detail-phase")
+    sinty.ForgetObjectData(owner, "detail-controls")
+}
+
+extern c fn timerActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_clock_timer_activate {
+    activate(instance, context)
+}
+
+extern c fn timerDeactivate(
+    instance *void
+) void as singularity_plugin_clock_timer_deactivate {
+    deactivate(instance)
+}
+
+extern c fn timerSettingsWidget(
+    instance *void
+) *void as singularity_plugin_clock_timer_settings {
+    discard instance
+    // SAFETY: null tells the shell the plugin has no settings page.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn timerIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_clock_timer_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = timerActivate
+    const deact extern c fn(*void) void = timerDeactivate
+    const settings extern c fn(*void) *void = timerSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = timerIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "ClockTimerTilePlugin",
+        pointerAddress(init)
+    )
+}
