@@ -1,219 +1,63 @@
 package singularity.plugin.clipboard_history
 
-import sinty.plugins as plugins
+import sinty.collections as col
+import sinty.shellplugins as plugins
 import sit
-import sit.display as display
-import sinty
-import sit.gio
-import sit.gobject as gobject
+import sit.gio as gio
+import std.format
 import std.text
 import texts
 
-export c var chContextAddr usize as singularity_plugin_ch_ctx = 0
-export c var chBtnAddr usize as singularity_plugin_ch_btn = 0
-export c var chPopoverAddr usize as singularity_plugin_ch_pop = 0
-export c var chListAddr usize as singularity_plugin_ch_list = 0
-export c var chClipAddr usize as singularity_plugin_ch_clip = 0
-export c var chHandler u64 as singularity_plugin_ch_handler = 0
-export c var chGeneration u64 as singularity_plugin_ch_generation = 0
+fn mostEntries() i32 { 20 }
 
-fn chMaxEntries() i32 {
-    20
-}
+fn previewLength() i64 { 60 }
 
-fn chPreviewLen() i32 {
-    60
-}
+/// Something that was copied: a text or an image.
+struct clipEntry implements col.Cloner<clipEntry> {
+    text Option<String>
+    image Option<sit.Texture>
 
-fn chClearList(listBox sit.ListBox) void {
-    while true {
-        const child = match listBox.GetFirstChild() {
-            Some(found): found
-            None: { break }
+    fn Clone(self) clipEntry { clipEntry { text = copyText(self.text) image = self.image } }
+
+    fn holds(self, value String) bool {
+        match self.text {
+            Some(held): text.Equal(held, value)
+            None: false
         }
-        listBox.Remove(child)
     }
 }
 
-fn chPreviewText(value String) String {
-    const cleaned = texts.Replace(texts.Replace(value, "\n", " "), "\t", " ")
-    var count = 0
-    var offset u64 = 0
-    const size = text.ByteLen(cleaned)
-    while offset < size {
-        if count == chPreviewLen() {
-            const head = text.Slice(cleaned, 0, offset) else {
-                return cleaned
-            }
-            return head + "..."
-        }
-        const rune = texts.RuneAt(cleaned, offset)
-        if rune.Width == 0 break
-        offset += rune.Width
-        count += 1
-    }
-    cleaned
+struct historyState {
+    button Option<sit.MenuButton>
+    popover Option<sit.Popover>
+    list Option<sit.ListBox>
+    watch Option<sit.Subscription>
+    entries col.Vec<clipEntry>
 }
 
-fn chReset() void {
-    // SAFETY: These references are retained through deactivation.
-    unsafe {
-        chGeneration += 1
-        if chListAddr == 0 return
-        const list = sit.ListBoxFrom(pointerFromAddress<*void>(chListAddr),
-            false)
-        chClearList(list)
-        const empty = sit.NewLabel("No clipboard history yet")
-        empty.AddCssClass("dim-label")
-        empty.SetMarginTop(12)
-        empty.SetMarginBottom(12)
-        const row = sit.NewListBoxRow()
-        row.SetChild(empty)
-        sinty.SetObjectText(row.Pointer(), "empty", "yes")
-        list.Append(row)
+@threadlocal
+var history historyState = historyState { button = .None popover = .None list = .None watch = .None entries = col.NewVec<clipEntry>() }
+
+fn copyText(value Option<String>) Option<String> {
+    match value {
+        Some(found): .Some(text.Copy(found))
+        None: .None
     }
 }
 
-fn chInsert(generation u64, value String, button sit.Button) void {
-    // SAFETY: The generation changes on clear and before releasing the list.
-    unsafe {
-        if generation != chGeneration || chListAddr == 0 return
-        const list = sit.ListBoxFrom(pointerFromAddress<*void>(chListAddr),
-            false)
-        chPrepend(list, value, button)
-    }
+fn currentClipboard() Option<sit.Clipboard> {
+    const display = sit.DisplayGetDefault() else { return .None }
+    .Some(display.GetClipboard())
 }
 
-fn chPrepend(list sit.ListBox, value String, button sit.Button) void {
-    var i = 0
-    while i < chMaxEntries() {
-        const row = match list.GetRowAtIndex(i) {
-            Some(found): $found
-            None: { break }
-        }
-        if sinty.ObjectHas(row.Pointer(), "empty") {
-            list.Remove(row)
-            break
-        }
-        if value != "" && sinty.ObjectText(row.Pointer(), "text") == value {
-            if i == 0 return
-            list.Remove(row)
-            break
-        }
-        i += 1
-    }
-    const row = sit.NewListBoxRow()
-    if value != "" { sinty.SetObjectText(row.Pointer(), "text", value) }
-    row.SetChild(button)
-    list.Prepend(row)
-    match list.GetRowAtIndex(chMaxEntries()) {
-        Some(extra): { list.Remove(extra) }
-        None: {}
-    }
-}
-
-fn chClose() void {
-    // SAFETY: The panel holds the popover until the handle is cleared.
-    unsafe {
-        if chPopoverAddr == 0 return
-        const pop = sit.PopoverFrom(pointerFromAddress<*void>(chPopoverAddr),
-            false)
-        pop.Popdown()
-    }
-}
-
-fn chText(generation u64, $value String) void {
-    if value == "" return
-    const button = sit.NewButton()
+fn startPlugin(context plugins.PluginContext) void {
+    const button = sit.NewMenuButton()
+    button.SetIconName("edit-paste-symbolic")
     button.AddCssClass("flat")
-    const label = sit.NewLabel(chPreviewText(value))
-    label.SetHalign(.Start)
-    label.SetEllipsize(.End)
-    label.SetXalign(0.0)
-    button.SetChild(label)
-    const entry = text.Copy(value)
-    discard button.ConnectClicked(fn() void capture($entry) {
-        // SAFETY: Deactivation clears the handle before returning.
-        unsafe {
-            if chClipAddr == 0 return
-            const clip = display.ClipboardFrom(
-                pointerFromAddress<*void>(chClipAddr), false)
-            display.ClipboardSetText(clip, entry)
-        }
-        chClose()
-    })
-    chInsert(generation, value, button)
-}
+    button.AddCssClass("panel-button")
+    button.SetTooltipText("Clipboard History")
 
-fn chImage(generation u64, $texture display.Texture) void {
-    const button = sit.NewButton()
-    button.AddCssClass("flat")
-    const picture = sit.NewPictureForPaintable(texture)
-    picture.SetContentFit(.Contain)
-    picture.SetSizeRequest(-1, 56)
-    picture.SetHalign(.Start)
-    button.SetChild(picture)
-    discard button.ConnectClicked(fn() void capture($texture) {
-        // SAFETY: Deactivation clears the handle before returning.
-        unsafe {
-            if chClipAddr == 0 return
-            const clip = display.ClipboardFrom(
-                pointerFromAddress<*void>(chClipAddr), false)
-            display.ClipboardSetTexture(clip, texture)
-        }
-        chClose()
-    })
-    chInsert(generation, "", button)
-}
-
-fn chChanged() void {
-    // SAFETY: The changed handler is disconnected before clipboard release.
-    unsafe {
-        if chClipAddr == 0 return
-        const clip = display.ClipboardFrom(
-            pointerFromAddress<*void>(chClipAddr),
-            false)
-        const formats = clip.GetFormats()
-        if formats.ContainMimeType("x-kde-passwordManagerHint") return
-        const cancel = gio.NewCancellable()
-        const generation = chGeneration
-        if formats.ContainGtype(display.TextureType()) {
-            clip.ReadTextureAsync(cancel, fn(object gobject.Object,
-                    result gio.AsyncResult) void capture(generation) {
-                    const clipboard = display.ClipboardFrom(
-                        object.Pointer(), false)
-                    const value = clipboard.ReadTextureFinish(result) else {
-                        return
-                    }
-                    match $value {
-                        Some(image): { chImage(generation, $image) }
-                        None: {}
-                    }
-                })
-            return
-        }
-        clip.ReadTextAsync(cancel, fn(object gobject.Object,
-                result gio.AsyncResult) void capture(generation) {
-                const clipboard = display.ClipboardFrom(
-                        object.Pointer(), false)
-                const value = clipboard.ReadTextFinish(result) else { return }
-                chText(generation, $value)
-            })
-    }
-}
-
-extern c fn chActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_ch_activate {
-    discard instance
-    if isNull(context) return
-    const btn = sit.NewMenuButton()
-    btn.SetIconName("edit-paste-symbolic")
-    btn.AddCssClass("flat")
-    btn.AddCssClass("panel-button")
-    btn.SetTooltipText("Clipboard History")
-    const popBox = sit.NewBox(.Vertical, 0)
+    const box = sit.NewBox(.Vertical, 0)
     const header = sit.NewLabel("Clipboard History")
     header.AddCssClass("heading")
     header.SetMarginTop(8)
@@ -221,145 +65,170 @@ extern c fn chActivate(
     header.SetMarginStart(12)
     header.SetMarginEnd(12)
     header.SetHalign(.Start)
-    popBox.Append(header)
-    const clearBtn = sit.NewButtonWithLabel("Clear")
-    clearBtn.AddCssClass("flat")
-    clearBtn.AddCssClass("destructive-action")
-    clearBtn.SetHalign(.End)
-    clearBtn.SetMarginEnd(8)
-    discard clearBtn.ConnectClicked(
-        fn() void {
-            chReset()
-        }
-    )
-    popBox.Append(clearBtn)
+    box.Append(header)
+
+    const clear = sit.NewButtonWithLabel("Clear")
+    clear.AddCssClass("flat")
+    clear.AddCssClass("destructive-action")
+    clear.SetHalign(.End)
+    clear.SetMarginEnd(8)
+    discard clear.OnClicked(fn() void {
+        history.Edit(fn(&state historyState) void { state.entries = col.NewVec<clipEntry>() })
+        rebuildList()
+    })
+    box.Append(clear)
+
     const scrolled = sit.NewScrolledWindow()
     scrolled.SetSizeRequest(280, -1)
     scrolled.SetMaxContentHeight(360)
     scrolled.SetPropagateNaturalHeight(true)
-    const listBox = sit.NewListBox()
-    listBox.SetSelectionMode(.None)
-    listBox.AddCssClass("boxed-list")
-    scrolled.SetChild(listBox)
-    popBox.Append(scrolled)
-    const pop = sit.NewPopover()
-    pop.SetChild(popBox)
-    btn.SetPopover(pop)
-    // SAFETY: single-threaded SIT main loop owns widget and clipboard handles.
-    unsafe {
-        chContextAddr = pointerAddress(gobject.Own(context, false))
-        chBtnAddr = pointerAddress(gobject.Own(btn.Pointer(), false))
-        chPopoverAddr = pointerAddress(gobject.Own(pop.Pointer(), false))
-        chListAddr = pointerAddress(gobject.Own(listBox.Pointer(), false))
-        match display.DisplayGetDefault() {
-            Some(disp): {
-                const clip = disp.GetClipboard()
-                chClipAddr = pointerAddress(gobject.Own(clip.Pointer(), false))
-                chHandler = gobject.ConnectBare(
-                    clip.Pointer(),
-                    "changed",
-                    fn() void {
-                        chChanged()
-                    }
-                )
+    const list = sit.NewListBox()
+    list.SetSelectionMode(.None)
+    list.AddCssClass("boxed-list")
+    scrolled.SetChild(list)
+    box.Append(scrolled)
+
+    const popover = sit.NewPopover()
+    popover.SetChild(box)
+    button.SetPopover(popover)
+    history.Edit(fn(&state historyState) void capture(button, popover, list) {
+        state.button = .Some(button)
+        state.popover = .Some(popover)
+        state.list = .Some(list)
+    })
+    context.AddPanelWidget(button, .End)
+
+    const clipboard = currentClipboard() else { return }
+    const watch = clipboard.OnChanged(clipboardChanged)
+    history.Edit(fn(&state historyState) void capture(watch) { state.watch = .Some(watch) })
+}
+
+fn stopPlugin(context plugins.PluginContext) void {
+    const watch = history.Edit(fn(&state historyState) Option<sit.Subscription> { replace state.watch with .None })
+    match watch {
+        Some(found): found.Cancel()
+        None: {}
+    }
+    const held = history.Edit(fn(&state historyState) Option<sit.MenuButton> {
+            state.popover = .None
+            state.list = .None
+            replace state.button with .None
+        })
+    const button = held else { return }
+    context.RemovePanelWidget(button)
+}
+
+fn clipboardChanged() void {
+    const clipboard = currentClipboard() else { return }
+    const formats = clipboard.GetFormats()
+    if formats.ContainMimeType("x-kde-passwordManagerHint") return
+    if formats.ContainGtype("SitTexture") {
+        clipboard.ReadTexture(fn(image Option<sit.Texture>) void { if image.IsSome() { addEntry(clipEntry { text = .None image = image }) } })
+        return
+    }
+    clipboard.ReadText(fn(value String) void { if value != "" { addEntry(clipEntry { text = .Some(text.Copy(value)) image = .None }) } })
+}
+
+/// Puts an entry first; a text that is already known moves up.
+fn addEntry(entry clipEntry) void {
+    const value = copyText(entry.text)
+    var latest = false
+    history.Edit(fn(&state historyState) void capture(entry, value, &latest) {
+        match value {
+            Some(copied): {
+                var known = -1
+                state.entries.Each(fn(index i32, held clipEntry) void capture(copied, &known) { if known < 0 && held.holds(copied) { known = index } })
+                latest = known == 0
+                if latest return
+                if known > 0 { discard state.entries.RemoveAt(known) }
             }
             None: {}
         }
-        chReset()
-        const ctx = plugins.PluginContextFrom(context, false)
-        ctx.AddPanelWidget(
-            pointerFromAddress<*void>(chBtnAddr),
-            sit.AlignValue(.End)
-        )
+        state.entries.Insert(0, entry.Clone())
+        while state.entries.Len() > mostEntries() { discard state.entries.Pop() }
+    })
+    if !latest { rebuildList() }
+}
+
+fn rebuildList() void {
+    const held = history.With(fn(state historyState) Option<sit.ListBox> { state.list })
+    const list = held else { return }
+    list.RemoveAll()
+    const entries = history.With(fn(state historyState) col.Vec<clipEntry> { col.CloneVec(state.entries) })
+    if entries.Len() == 0 {
+        const empty = sit.NewLabel("No clipboard history yet")
+        empty.AddCssClass("dim-label")
+        empty.SetMarginTop(12)
+        empty.SetMarginBottom(12)
+        list.Append(empty)
+        return
     }
+    entries.Each(fn(index i32, entry clipEntry) void capture(list) {
+        discard index
+        const row = sit.NewListBoxRow()
+        row.SetChild(entryButton(entry))
+        list.Append(row)
+    })
 }
 
-extern c fn chDeactivate(
-    instance *void
-) void as singularity_plugin_ch_deactivate {
-    discard instance
-    chReleaseClipboard()
-    chReleaseButton()
-    // SAFETY: single-threaded SIT main loop unrefs the remaining handles.
-    unsafe {
-        if chPopoverAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(chPopoverAddr))
-            chPopoverAddr = 0
+fn previewOf(value String) String {
+    const line = texts.Replace(texts.Replace(value, "\n", " "), "\t", " ")
+    if gio.Utf8PointerToOffset(line, 0, text.ByteLen(line)) <= previewLength() return line
+    const end = u64.From(gio.Utf8OffsetToPointer(line, previewLength())) else { return line }
+    texts.Slice(line, 0, end) + "…"
+}
+
+fn entryButton(entry clipEntry) sit.Button {
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    match entry.image {
+        Some(image): {
+            const picture = sit.NewPictureForPaintable(image)
+            picture.SetContentFit(.Contain)
+            picture.SetSizeRequest(-1, 56)
+            picture.SetHalign(.Start)
+            button.SetChild(picture)
         }
-        if chListAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(chListAddr))
-            chListAddr = 0
-        }
-        chGeneration += 1
-        if chContextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(chContextAddr))
-            chContextAddr = 0
-        }
+        None: {}
     }
-}
-
-fn chReleaseClipboard() void {
-    // SAFETY: single-threaded SIT main loop disconnects and unrefs handles.
-    unsafe {
-        if chHandler != 0 && chClipAddr != 0 {
-            gobject.Disconnect(
-                pointerFromAddress<*void>(chClipAddr),
-                chHandler
-            )
-            chHandler = 0
+    match entry.text {
+        Some(value): {
+            const label = sit.NewLabel(previewOf(value))
+            label.SetHalign(.Start)
+            label.SetEllipsize(.End)
+            label.SetXalign(0.0)
+            button.SetChild(label)
         }
-        if chClipAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(chClipAddr))
-            chClipAddr = 0
-        }
+        None: {}
     }
+    const chosen = entry.Clone()
+    discard button.OnClicked(fn() void capture($chosen) { copyAgain(chosen) })
+    button
 }
 
-fn chReleaseButton() void {
-    // SAFETY: single-threaded SIT main loop removes and unrefs the button.
-    unsafe {
-        if chBtnAddr == 0 return
-        const bPtr = pointerFromAddress<*void>(chBtnAddr)
-        if chContextAddr != 0 {
-            const ctx = plugins.PluginContextFrom(
-                pointerFromAddress<*void>(chContextAddr),
-                false
-            )
-            ctx.RemovePanelWidget(bPtr)
-        }
-        gobject.Unref(bPtr)
-        chBtnAddr = 0
+fn copyAgain(entry clipEntry) void {
+    const clipboard = currentClipboard() else { return }
+    match entry.image {
+        Some(image): clipboard.SetTexture(image)
+        None: {}
     }
+    match entry.text {
+        Some(value): clipboard.SetText(value)
+        None: {}
+    }
+    const held = history.With(fn(state historyState) Option<sit.Popover> { state.popover })
+    const popover = held else { return }
+    popover.Popdown()
 }
 
-extern c fn chSettingsWidget(
-    instance *void
-) *void as singularity_plugin_ch_settings {
-    discard instance
-    const lbl = sit.NewLabel("Stores up to 20 clipboard entries.")
-    gobject.Own(lbl.Pointer(), false)
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-extern c fn chIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_ch_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = chActivate
-    const deact extern c fn(*void) void = chDeactivate
-    const settings extern c fn(*void) *void = chSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = chIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "ClipboardHistoryPlugin",
-        pointerAddress(init)
-    )
+extern c fn PluginEntry() String as singularity_clipboard_history_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = startPlugin
+        Deactivate = stopPlugin
+        SettingsWidget = fn() Option<sit.WidgetRef> {
+            .Some(sit.NewLabel("Stores up to " + format.I32(mostEntries()) + " clipboard entries.").AsWidget())
+        }
+    }).Handle()
 }

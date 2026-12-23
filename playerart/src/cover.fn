@@ -1,73 +1,43 @@
 package playerart
 
 import sinty
-import sinty.services as services
-import sit.display as display
-import sit.gio as gio
-import sit.glib as glib
-import std.fs
+import sit
 import std.text
 
-fn fetch(url String, stop gio.Cancellable) String {
-    const path = fs.CreateTempFile(glib.GetUserRuntimeDir(), "player-art-")
-    else { return "" }
-    const spec = services.DownloadSpec {
-        Url = text.Copy(url)
-        Destination = text.Copy(path)
-        Agent = "Singularity"
-        Sha256 = ""
-        Size = 0
-        Limit = 16777216
-    }
-    services.DownloadFile(spec, stop, fn(percent i32) void {
-        discard percent
-    }) else {
-        discard glib.Remove(path)
-        return ""
-    }
-    $path
-}
+fn coverLimit() u64 { 16777216 }
 
-fn readCover(path String) Option<display.Texture> {
+fn shrunk(cover sit.Texture, pixels i32) Option<sit.Texture> { .Some(sinty.ShrinkTexture(cover, pixels, pixels)) }
+
+fn readCover(path String, pixels i32) Option<sit.Texture> {
     if path == "" return .None
-    const cover = display.NewTextureFromFilename(path) else { return .None }
-    .Some($cover)
+    const cover = sit.NewTextureFromFilename(path) else { return .None }
+    shrunk(cover, pixels)
 }
 
-// Delivers local artwork immediately or schedules a bounded HTTP transfer.
-// Returns false if the worker could not start and no callback will run.
-fn Load(
-    url String,
-    seconds u32,
-    $done fn(Option<display.Texture>) void
-) bool {
+fn receivedCover(answer sinty.HttpAnswer, pixels i32) Option<sit.Texture> {
+    if !answer.Ok() return .None
+    const cover = sit.NewTextureFromBytes(answer.Data) else { return .None }
+    shrunk(cover, pixels)
+}
+
+/// Loads the artwork of a player from a file or from the network and answers once; a cover that
+/// cannot be read answers with nothing.
+fn Load(url String, pixels i32, seconds u32, $done fn(Option<sit.Texture>) void) void {
     if text.StartsWith(url, "file://") {
-        done(readCover(sinty.PathFromUri(url)))
-        return true
+        done(readCover(sinty.PathFromUri(url), pixels))
+        return
     }
     if !text.StartsWith(url, "http://") && !text.StartsWith(url, "https://") {
         done(.None)
-        return true
+        return
     }
-    const stop = gio.NewCancellable()
-    const guard = gio.CancellableFrom(stop.Pointer(), false)
-    const timer = glib.TimeoutAddSecondsFull(0, seconds,
-        fn() bool capture($guard) {
-            guard.Cancel()
-            false
-        })
-    const pending = gio.CancellableFrom(stop.Pointer(), false)
-    const source = text.Copy(url)
-    const started = sinty.RunCancellable<String>(stop,
-        fn(request gio.Cancellable) String capture($source) {
-            fetch(source, request)
-        },
-        fn(path String) void capture($pending, timer, $done) {
-            if !pending.IsCancelled() { discard glib.SourceRemove(timer) }
-            const result = readCover(path)
-            if path != "" { discard glib.Remove(path) }
-            done(result)
-        })
-    if !started { discard glib.SourceRemove(timer) }
-    started
+    var call = sinty.NewHttpCall("GET", url)
+    call.TimeoutSeconds = seconds
+    call.Limit = coverLimit()
+    sinty.SendHttp($call, fn(answer Result<sinty.HttpAnswer, String>) void capture($done, pixels) {
+        match answer {
+            Ok(received): done(receivedCover(received, pixels))
+            Err(_): done(.None)
+        }
+    })
 }

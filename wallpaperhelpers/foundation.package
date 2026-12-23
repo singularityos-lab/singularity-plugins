@@ -1,0 +1,9 @@
+format foundation.package/v1
+name wallpaperhelpers
+version 0.1.0
+language 1
+fcs strict
+target linux
+source src
+dependency sinty 0.1.62 path ../../libsinty-own/repo/sinty
+dependency texts ^0.1.15 registry foundation

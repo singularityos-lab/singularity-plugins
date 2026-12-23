@@ -1,252 +1,352 @@
 package singularity.plugin.mpris_dock
 
+import playerart
 import sinty
-import sinty.plugins as plugins
+import sinty.collections as col
+import sinty.shellplugins as plugins
 import sit
-import sit.glib as glib
-import sit.gobject as gobject
+import sit.gio as gio
 import std.text
+import texts
 
-export c var mpContextAddr usize as singularity_plugin_mp_ctx = 0
-export c var mpExtAddr usize as singularity_plugin_mp_ext = 0
-export c var mpSubProps u32 as singularity_plugin_mp_sub_props = 0
-export c var mpSubNames u32 as singularity_plugin_mp_sub_names = 0
+struct mprisDockEntry {
+    busName String
+    playerId String
+    identity String
+    status String
+    artUrl String
+    cover Option<sit.Texture>
+}
 
-fn mpPlayerAction(name String, method String) void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
+struct mprisDockState {
+    extension Option<plugins.DockItemExtension>
+    properties u32
+    names u32
+    entries col.Vec<mprisDockEntry>
+    fresh col.Vec<mprisDockEntry>
+    waiting i32
+    polling bool
+    again bool
+    generation u64
+}
+
+@threadlocal
+var mprisDock mprisDockState = mprisDockState {
+    extension = .None properties = 0 names = 0
+    entries = col.NewVec<mprisDockEntry>() fresh = col.NewVec<mprisDockEntry>()
+    waiting = 0 polling = false again = false generation = 0
+}
+
+fn mprisDockPrefix() String { "org.mpris.MediaPlayer2." }
+fn mprisDockPath() String { "/org/mpris/MediaPlayer2" }
+fn mprisDockPlayer() String { "org.mpris.MediaPlayer2.Player" }
+
+fn mprisDockCopy(entry mprisDockEntry) mprisDockEntry {
+    mprisDockEntry {
+        busName = text.Copy(entry.busName) playerId = text.Copy(entry.playerId) identity = text.Copy(entry.identity)
+        status = text.Copy(entry.status) artUrl = text.Copy(entry.artUrl) cover = entry.cover
     }
-    bus.CallWith(
-        name,
-        "/org/mpris/MediaPlayer2",
-        "org.mpris.MediaPlayer2.Player",
-        method,
-        sinty.VariantTuple0(),
-        0,
-        1000,
-        fn(reply Option<sinty.Variant>, problem String) void {
-            discard reply
+}
+
+fn mprisDockFind(entries col.Vec<mprisDockEntry>, playerId String) Option<mprisDockEntry> {
+    var found Option<mprisDockEntry> = .None
+    entries.Each(fn(index i32, entry mprisDockEntry) void capture(playerId, &found) {
+        discard index
+        if text.Equal(entry.playerId, playerId) { found = .Some(mprisDockCopy(entry)) }
+    })
+    found
+}
+
+fn mprisDockEntryFor(appId String) Option<mprisDockEntry> {
+    const id = plugins.PluginAppKey(appId)
+    mprisDock.With(fn(state mprisDockState) Option<mprisDockEntry> capture(id) {
+        var found Option<mprisDockEntry> = .None
+        state.entries.Each(fn(index i32, entry mprisDockEntry) void capture(id, &found) {
+            discard index
+            if found.IsSome() return
+            const named = entry.identity != "" && (text.Contains(entry.identity, id) || text.Contains(id, entry.identity))
+            if named || text.Contains(id, entry.playerId) || text.Contains(entry.playerId, id) { found = .Some(mprisDockCopy(entry)) }
+        })
+        found
+    })
+}
+
+fn mprisDockCurrent(generation u64) bool {
+    mprisDock.With(fn(state mprisDockState) bool capture(generation) { state.generation == generation })
+}
+
+fn mprisDockPoll() void {
+    var generation u64 = 0
+    const start = mprisDock.Edit(fn(&state mprisDockState) bool capture(&generation) {
+            if state.extension.IsNone() return false
+            if state.polling {
+                state.again = true
+                return false
+            }
+            state.polling = true
+            state.fresh = col.NewVec<mprisDockEntry>()
+            generation = state.generation
+            true
+        })
+    if !start return
+    const bus = sinty.SessionBus() else { return }
+    const caller = bus.Share()
+    bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", sinty.VariantTuple0(), 1000,
+        fn(reply Option<sinty.Variant>, problem String) void capture($caller, generation) {
             discard problem
+            if !mprisDockCurrent(generation) return
+            var players = texts.NewList()
+            match reply {
+                Some(found): {
+                    const names = found.At(0).Strings()
+                    var index = 0
+                    while index < names.Len() {
+                        const name = names.At(index)
+                        if text.StartsWith(name, mprisDockPrefix()) { players.Append(text.Copy(name)) }
+                        index += 1
+                    }
+                }
+                None: {}
+            }
+            const count = players.Len()
+            mprisDock.Edit(fn(&state mprisDockState) void capture(count) { state.waiting = count })
+            if count == 0 {
+                mprisDockFinish()
+                return
+            }
+            var index = 0
+            while index < count {
+                mprisDockRead(caller, players.At(index), generation)
+                index += 1
+            }
+        })
+}
+
+fn mprisDockRead(bus sinty.Bus, name String, generation u64) void {
+    const next = bus.Share()
+    const player = text.Copy(name)
+    bus.Call(name, mprisDockPath(), "org.freedesktop.DBus.Properties", "Get",
+        sinty.VariantTuple2(sinty.VariantText("org.mpris.MediaPlayer2"), sinty.VariantText("Identity")), 500,
+        fn(reply Option<sinty.Variant>, problem String) void capture($next, $player, generation) {
+            discard problem
+            if !mprisDockCurrent(generation) return
+            var identity = ""
+            match reply {
+                Some(found): {
+                    const value = found.At(0).Unboxed()
+                    if value.Is("s") { identity = gio.Utf8Strdown(value.Text()) }
+                }
+                None: {}
+            }
+            mprisDockReadPlayer(next, player, identity, generation)
+        })
+}
+
+fn mprisDockReadPlayer(bus sinty.Bus, name String, identity String, generation u64) void {
+    const player = text.Copy(name)
+    const title = text.Copy(identity)
+    bus.Call(name, mprisDockPath(), "org.freedesktop.DBus.Properties", "GetAll",
+        sinty.VariantTuple1(sinty.VariantText(mprisDockPlayer())), 500,
+        fn(reply Option<sinty.Variant>, problem String) void capture($player, $title, generation) {
+            discard problem
+            if !mprisDockCurrent(generation) return
+            var status = "Stopped"
+            var artUrl = ""
+            match reply {
+                Some(found): {
+                    const properties = found.At(0)
+                    status = properties.LookupText("PlaybackStatus", "Stopped")
+                    match properties.Lookup("Metadata") {
+                        Some(metadata): { artUrl = metadata.LookupText("mpris:artUrl", "") }
+                        None: {}
+                    }
+                }
+                None: {}
+            }
+            if status == "Stopped" {
+                mprisDockArrived(.None)
+                return
+            }
+            const playerId = gio.Utf8Strdown(texts.Slice(player, text.ByteLen(mprisDockPrefix()), text.ByteLen(player)))
+            mprisDockCover(mprisDockEntry {
+                busName = text.Copy(player) playerId = playerId identity = text.Copy(title)
+                status = status artUrl = artUrl cover = .None
+            }, generation)
+        })
+}
+
+fn mprisDockCover($entry mprisDockEntry, generation u64) void {
+    const before = mprisDock.With(fn(state mprisDockState) Option<mprisDockEntry> capture(entry) { mprisDockFind(state.entries, entry.playerId) })
+    match before {
+        Some(old): {
+            if old.artUrl == entry.artUrl && old.cover.IsSome() {
+                var kept = mprisDockCopy(entry)
+                kept.cover = old.cover
+                mprisDockArrived(.Some(kept))
+                return
+            }
         }
-    )
+        None: {}
+    }
+    const url = text.Copy(entry.artUrl)
+    playerart.Load(url, 192, 2, fn(cover Option<sit.Texture>) void capture($entry, generation) {
+        if mprisDockCurrent(generation) { mprisDockCovered(entry, cover) }
+    })
 }
 
-extern c fn mpMatches(
-    instance *void,
-    appId *const u8
-) i32 as singularity_plugin_mp_matches {
-    const id = glib.TextFromPointer(appId)
-    if !isNull(mpEntry(instance, id)) return 1
-    0
+fn mprisDockCovered(entry mprisDockEntry, cover Option<sit.Texture>) void {
+    var made = mprisDockCopy(entry)
+    made.cover = cover
+    mprisDockArrived(.Some(made))
 }
 
-extern c fn mpIconOverride(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_mp_icon {
-    const id = glib.TextFromPointer(appId)
-    const entry = mpEntry(instance, id)
-    if isNull(entry) return sinty.NullObjectPointer()
-    const cover = sinty.ObjectPointer(entry, "cover")
-    if isNull(cover) return sinty.NullObjectPointer()
-    gobject.Own(cover, false)
+fn mprisDockArrived($entry Option<mprisDockEntry>) void {
+    var pending Option<mprisDockEntry> = $entry
+    const left = mprisDock.Edit(fn(&state mprisDockState) i32 capture(&pending) {
+            const taken = replace pending with .None
+            match taken {
+                Some(found): state.fresh.Push($found)
+                None: {}
+            }
+            state.waiting -= 1
+            state.waiting
+        })
+    if left <= 0 { mprisDockFinish() }
 }
 
-extern c fn mpSuffixWidget(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_mp_suffix {
-    const id = glib.TextFromPointer(appId)
-    const entry = mpEntry(instance, id)
-    if isNull(entry) return sinty.NullObjectPointer()
-    const mprisName = sinty.ObjectText(entry, "name")
-    const status = sinty.ObjectText(entry, "status")
+fn mprisDockSame(first col.Vec<mprisDockEntry>, second col.Vec<mprisDockEntry>) bool {
+    if first.Len() != second.Len() return false
+    var same = true
+    first.Each(fn(index i32, entry mprisDockEntry) void capture(second, &same) {
+        discard index
+        const other = mprisDockFind(second, entry.playerId) else {
+            same = false
+            return
+        }
+        if other.status != entry.status || other.artUrl != entry.artUrl { same = false }
+    })
+    same
+}
+
+fn mprisDockFinish() void {
+    var again = false
+    var extension Option<plugins.DockItemExtension> = .None
+    mprisDock.Edit(fn(&state mprisDockState) void capture(&again, &extension) {
+        const fresh = replace state.fresh with col.NewVec<mprisDockEntry>()
+        const same = mprisDockSame(state.entries, fresh)
+        state.entries = fresh
+        state.polling = false
+        again = replace state.again with false
+        if same return
+        extension = plugins.SameExtension(state.extension)
+    })
+    match extension {
+        Some(found): found.EmitChanged("")
+        None: {}
+    }
+    if again { mprisDockPoll() }
+}
+
+fn mprisDockButton(box sit.Box, icon String, busName String, method String) void {
+    const button = sit.NewButtonFromIconName(icon)
+    button.SetHasFrame(false)
+    button.AddCssClass("dock-suffix-button")
+    const player = text.Copy(busName)
+    const command = text.Copy(method)
+    discard button.OnClicked(fn() void capture($player, $command) {
+        const bus = sinty.SessionBus() else { return }
+        bus.CallWith(player, mprisDockPath(), mprisDockPlayer(), command, sinty.VariantTuple0(), 0, 1000,
+            fn(reply Option<sinty.Variant>, problem String) void {
+                discard reply
+                discard problem
+            })
+    })
+    box.Append(button)
+}
+
+fn mprisDockSuffix(appId String) Option<sit.WidgetRef> {
+    const entry = mprisDockEntryFor(appId) else { return .None }
     const box = sit.NewBox(.Horizontal, 2)
     box.SetValign(.Center)
     box.AddCssClass("dock-mpris-controls")
-    const prevName = mprisName + ""
-    const prev = sit.NewButtonFromIconName("media-skip-backward-symbolic")
-    prev.SetHasFrame(false)
-    prev.AddCssClass("dock-suffix-button")
-    discard prev.ConnectClicked(
-        fn() void capture($prevName) {
-            mpPlayerAction(prevName, "Previous")
+    mprisDockButton(box, "media-skip-backward-symbolic", entry.busName, "Previous")
+    var icon = "media-playback-start-symbolic"
+    if entry.status == "Playing" { icon = "media-playback-pause-symbolic" }
+    mprisDockButton(box, icon, entry.busName, "PlayPause")
+    mprisDockButton(box, "media-skip-forward-symbolic", entry.busName, "Next")
+    .Some(box.AsWidget())
+}
+
+fn mprisDockActivate(context plugins.PluginContext) void {
+    const extension = plugins.NewDockItemExtension("mpris-dock", plugins.DockItemActions {
+        Matches = fn(appId String) bool { mprisDockEntryFor(appId).IsSome() }
+        IconOverride = fn(appId String) Option<sit.Texture> {
+            const entry = mprisDockEntryFor(appId) else { return .None }
+            entry.cover
         }
-    )
-    box.Append(prev)
-    var playIcon = "media-playback-start-symbolic"
-    if status == "Playing" {
-        playIcon = "media-playback-pause-symbolic"
+        SuffixWidget = fn(appId String) Option<sit.WidgetRef> { mprisDockSuffix(appId) }
+        IconOverlay = fn(appId String) Option<sit.WidgetRef> {
+            discard appId
+            .None
+        }
+    })
+    mprisDock.Edit(fn(&state mprisDockState) void capture(extension) { state.extension = .Some(extension.Clone()) })
+    context.AddDockItemExtension(extension)
+    const bus = sinty.SessionBus() else { return }
+    const properties = bus.Subscribe("", "org.freedesktop.DBus.Properties", "PropertiesChanged", mprisDockPath(), "",
+        fn(sender String, parameters sinty.Variant) void {
+            discard sender
+            discard parameters
+            mprisDockPoll()
+        })
+    const names = bus.SubscribeWith("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus",
+        "org.mpris.MediaPlayer2", sinty.BusMatchArgumentNamespace(),
+        fn(sender String, parameters sinty.Variant) void {
+            discard sender
+            discard parameters
+            mprisDockPoll()
+        })
+    mprisDock.Edit(fn(&state mprisDockState) void capture(properties, names) {
+        state.properties = properties
+        state.names = names
+    })
+    mprisDockPoll()
+}
+
+fn mprisDockDeactivate() void {
+    var properties u32 = 0
+    var names u32 = 0
+    const held = mprisDock.Edit(fn(&state mprisDockState) Option<plugins.DockItemExtension> capture(&properties, &names) {
+            properties = replace state.properties with 0
+            names = replace state.names with 0
+            state.entries = col.NewVec<mprisDockEntry>()
+            state.fresh = col.NewVec<mprisDockEntry>()
+            state.polling = false
+            state.again = false
+            state.generation += 1
+            replace state.extension with .None
+        })
+    match sinty.SessionBus() {
+        Some(bus): {
+            bus.Unsubscribe(properties)
+            bus.Unsubscribe(names)
+        }
+        None: {}
     }
-    const ppName = mprisName + ""
-    const pp = sit.NewButtonFromIconName(playIcon)
-    pp.SetHasFrame(false)
-    pp.AddCssClass("dock-suffix-button")
-    discard pp.ConnectClicked(
-        fn() void capture($ppName) {
-            mpPlayerAction(ppName, "PlayPause")
+    const extension = held else { return }
+    plugins.PluginContext {}.RemoveDockItemExtension(extension)
+    extension.Close()
+}
+
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
+
+extern c fn PluginEntry() String as singularity_mpris_dock_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void { mprisDockActivate(context) }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            mprisDockDeactivate()
         }
-    )
-    box.Append(pp)
-    const nextName = mprisName + ""
-    const next = sit.NewButtonFromIconName("media-skip-forward-symbolic")
-    next.SetHasFrame(false)
-    next.AddCssClass("dock-suffix-button")
-    discard next.ConnectClicked(
-        fn() void capture($nextName) {
-            mpPlayerAction(nextName, "Next")
-        }
-    )
-    box.Append(next)
-    gobject.Own(box.Pointer(), false)
-}
-
-extern c fn mpIconOverlay(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_mp_overlay {
-    discard instance
-    discard appId
-    return sinty.NullObjectPointer()
-}
-
-extern c fn mpExtIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_mp_ext_iface_init {
-    discard data
-    const m extern c fn(*void, *const u8) i32 = mpMatches
-    const io extern c fn(*void, *const u8) *void = mpIconOverride
-    const sw extern c fn(*void, *const u8) *void = mpSuffixWidget
-    const ov extern c fn(*void, *const u8) *void = mpIconOverlay
-    gobject.SetSlot(table, 0, pointerAddress(m))
-    gobject.SetSlot(table, 1, pointerAddress(io))
-    gobject.SetSlot(table, 2, pointerAddress(sw))
-    gobject.SetSlot(table, 3, pointerAddress(ov))
-}
-
-extern c fn mpActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_mp_activate {
-    discard instance
-    if isNull(context) return
-    const eInit extern c fn(*void, *void) void = mpExtIfaceInit
-    const ext = plugins.NewInterfaceObject(
-        "MprisDockExtension",
-        plugins.DockItemExtensionType(),
-        pointerAddress(eInit)
-    )
-    // SAFETY: single-threaded SIT main loop owns extension and DBus watches.
-    unsafe {
-        mpContextAddr = pointerAddress(gobject.Own(context, false))
-        mpExtAddr = pointerAddress(ext)
-        match sinty.SessionBus() {
-            Some(bus): {
-                mpSubProps = bus.Subscribe(
-                    "",
-                    "org.freedesktop.DBus.Properties",
-                    "PropertiesChanged",
-                    "/org/mpris/MediaPlayer2",
-                    "",
-                    fn(sender String, args sinty.Variant) void capture(ext) {
-                        discard sender
-                        discard args
-                        mpPollPlayers(ext)
-                    }
-                )
-                mpSubNames = bus.Subscribe(
-                    "org.freedesktop.DBus",
-                    "org.freedesktop.DBus",
-                    "NameOwnerChanged",
-                    "/org/freedesktop/DBus",
-                    "",
-                    fn(sender String, args sinty.Variant) void capture(ext) {
-                        discard sender
-                        if args.Len() > 0 && text.StartsWith(
-                            args.At(0).Text(),
-                            "org.mpris.MediaPlayer2."
-                        ) {
-                            mpPollPlayers(ext)
-                        }
-                    }
-                )
-                mpPollPlayers(ext)
-            }
-            None: {}
-        }
-        const ctx = plugins.PluginContextFrom(context, false)
-        ctx.AddDockItemExtension(ext)
-    }
-}
-
-extern c fn mpDeactivate(
-    instance *void
-) void as singularity_plugin_mp_deactivate {
-    discard instance
-    // SAFETY: single-threaded SIT main loop tears down watches and handles.
-    unsafe {
-        match sinty.SessionBus() {
-            Some(bus): {
-                if mpSubProps != 0 {
-                    bus.Unsubscribe(mpSubProps)
-                    mpSubProps = 0
-                }
-                if mpSubNames != 0 {
-                    bus.Unsubscribe(mpSubNames)
-                    mpSubNames = 0
-                }
-            }
-            None: {}
-        }
-        if mpExtAddr != 0 {
-            const ePtr = pointerFromAddress<*void>(mpExtAddr)
-            sinty.SetObjectNumber(ePtr, "closed", 1.0)
-            if mpContextAddr != 0 {
-                const ctx = plugins.PluginContextFrom(
-                    pointerFromAddress<*void>(mpContextAddr),
-                    false
-                )
-                ctx.RemoveDockItemExtension(ePtr)
-            }
-            gobject.Unref(ePtr)
-            mpExtAddr = 0
-        }
-        if mpContextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(mpContextAddr))
-            mpContextAddr = 0
-        }
-    }
-}
-
-extern c fn mpSettingsWidget(
-    instance *void
-) *void as singularity_plugin_mp_settings {
-    discard instance
-    return sinty.NullObjectPointer()
-}
-
-extern c fn mpIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_mp_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = mpActivate
-    const deact extern c fn(*void) void = mpDeactivate
-    const settings extern c fn(*void) *void = mpSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = mpIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "MprisDockPlugin",
-        pointerAddress(init)
-    )
+        SettingsWidget = plugins.NoSettings
+    }).Handle()
 }

@@ -7,7 +7,6 @@ native_library c
 native_name workspaces-indicator
 target linux
 source src
-dependency sinty.collections ^0.1.0 registry foundation
-dependency sinty.plugins ^0.2.0 registry foundation
-dependency sit ^0.1.4 registry foundation
-dependency sit.gobject ^0.1.5 registry foundation
+dependency sinty 0.1.62 path ../../libsinty-own/repo/sinty
+dependency sinty.shellplugins 0.1.0 path ../../libsinty-own/repo/shellplugins
+dependency sit 1.0.0 path ../../libsinty-own/sit/foundation/sit

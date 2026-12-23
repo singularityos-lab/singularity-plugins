@@ -2,28 +2,25 @@ package singularity.plugin.sensors
 
 import sinty.numeric as numeric
 
-fn backgrounds() [10]Color {
+fn backgrounds() [10]sensorsColor {
     [
-        gray(1.0),
-        gray(0.0),
-        gray(0.96),
-        rgb(0.12, 0.12, 0.14),
-        gray(0.30),
-        gray(0.50),
-        rgb(0.2, 0.35, 0.75),
-        rgb(1.0, 0.95, 0.6),
-        Composite(Color { R = 0.0 G = 0.0 B = 0.0 A = 0.3 }, gray(1.0)),
-        Composite(Color { R = 1.0 G = 1.0 B = 1.0 A = 0.4 }, gray(0.1))
+        sensorsGray(1.0),
+        sensorsGray(0.0),
+        sensorsGray(0.96),
+        sensorsRgb(0.12, 0.12, 0.14),
+        sensorsGray(0.30),
+        sensorsGray(0.50),
+        sensorsRgb(0.2, 0.35, 0.75),
+        sensorsRgb(1.0, 0.95, 0.6),
+        sensorsGray(0.7),
+        sensorsGray(0.46)
     ]
 }
 
-test "relative luminance, contrast and compositing" {
-    expect(numeric.Abs(RelativeLuminance(gray(0.0))) < 1e-9)
-    expect(numeric.Abs(RelativeLuminance(gray(1.0)) - 1.0) < 1e-9)
-    expect(numeric.Abs(ContrastRatio(gray(0.0), gray(1.0)) - 21.0) < 1e-6)
-    const fg = Color { R = 1.0 G = 0.0 B = 0.0 A = 0.5 }
-    const c = Composite(fg, rgb(0.0, 0.0, 1.0))
-    expect(numeric.Abs(c.R - 0.5) < 1e-9 && numeric.Abs(c.B - 0.5) < 1e-9)
+test "relative luminance and contrast" {
+    expect(numeric.Abs(sensorsRelativeLuminance(sensorsGray(0.0))) < 1e-9)
+    expect(numeric.Abs(sensorsRelativeLuminance(sensorsGray(1.0)) - 1.0) < 1e-9)
+    expect(numeric.Abs(sensorsContrastRatio(sensorsGray(0.0), sensorsGray(1.0)) - 21.0) < 1e-6)
 }
 
 test "neutral foreground" {
@@ -31,31 +28,31 @@ test "neutral foreground" {
     var i usize = 0
     while i < len(colors) {
         const bg = colors[i]
-        expect(ContrastRatio(NeutralFor(bg), bg) >= TargetMinimum())
+        expect(sensorsContrastRatio(sensorsNeutralFor(bg), bg) >= sensorsTargetMinimum())
         i += 1
     }
-    expect(ContrastRatio(NeutralFor(gray(1.0)), gray(1.0)) >= TargetPreferred())
-    expect(ContrastRatio(NeutralFor(gray(0.0)), gray(0.0)) >= TargetPreferred())
+    expect(sensorsContrastRatio(sensorsNeutralFor(sensorsGray(1.0)), sensorsGray(1.0)) >= sensorsTargetPreferred())
+    expect(sensorsContrastRatio(sensorsNeutralFor(sensorsGray(0.0)), sensorsGray(0.0)) >= sensorsTargetPreferred())
 }
 
-fn checkTheme(bg Color) void {
-    const dark = RelativeLuminance(bg) < 0.18
+fn checkTheme(bg sensorsColor) void {
+    const dark = sensorsRelativeLuminance(bg) < 0.18
     const themes = [
-        rgb(0.2, 0.82, 0.48),
-        rgb(0.96, 0.83, 0.18),
-        rgb(0.88, 0.1, 0.1),
-        rgb(0.2, 0.5, 1.0),
-        gray(1.0),
-        gray(0.0),
-        FallbackFor("success", dark),
-        FallbackFor("warning", dark),
-        FallbackFor("error", dark),
-        FallbackFor("accent", dark)
+        sensorsRgb(0.2, 0.82, 0.48),
+        sensorsRgb(0.96, 0.83, 0.18),
+        sensorsRgb(0.88, 0.1, 0.1),
+        sensorsRgb(0.2, 0.5, 1.0),
+        sensorsGray(1.0),
+        sensorsGray(0.0),
+        sensorsFallbackFor("success", dark),
+        sensorsFallbackFor("warning", dark),
+        sensorsFallbackFor("error", dark),
+        sensorsFallbackFor("accent", dark)
     ]
     var i usize = 0
     while i < len(themes) {
-        const fixed = bestContrast(themes[i], bg)
-        expect(ContrastRatio(fixed, bg) >= TargetMinimum())
+        const fixed = sensorsBestContrast(themes[i], bg)
+        expect(sensorsContrastRatio(fixed, bg) >= sensorsTargetMinimum())
         i += 1
     }
 }
@@ -70,14 +67,14 @@ test "semantic colors meet minimum contrast" {
 }
 
 test "extremes reach preferred contrast" {
-    const red = rgb(0.88, 0.1, 0.1)
-    const white = gray(1.0)
-    const black = gray(0.0)
-    expect(ContrastRatio(bestContrast(red, white), white) >= TargetPreferred())
-    expect(ContrastRatio(bestContrast(red, black), black) >= TargetPreferred())
+    const red = sensorsRgb(0.88, 0.1, 0.1)
+    const white = sensorsGray(1.0)
+    const black = sensorsGray(0.0)
+    expect(sensorsContrastRatio(sensorsBestContrast(red, white), white) >= sensorsTargetPreferred())
+    expect(sensorsContrastRatio(sensorsBestContrast(red, black), black) >= sensorsTargetPreferred())
 }
 
-fn distinct(a Color, b Color) bool {
+fn distinct(a sensorsColor, b sensorsColor) bool {
     numeric.Abs(a.R - b.R) > 0.08 || numeric.Abs(a.G - b.G) > 0.08
 }
 
@@ -87,8 +84,8 @@ test "severity colors stay distinct" {
     while i < len(colors) {
         const bg = colors[i]
         i += 1
-        const palette = NewPalette(bg)
-        if ContrastRatio(palette.Neutral, bg) < TargetPreferred() + 2.0 continue
+        const palette = sensorsNewPalette(bg)
+        if sensorsContrastRatio(palette.Neutral, bg) < sensorsTargetPreferred() + 2.0 continue
         expect(distinct(palette.Hot, palette.Crit))
         expect(distinct(palette.Ok, palette.Crit))
     }
@@ -99,14 +96,8 @@ test "muted colors stay readable" {
     var i usize = 0
     while i < len(colors) {
         const bg = colors[i]
-        const muted = mutedFor(NeutralFor(bg), bg)
-        expect(ContrastRatio(muted, bg) >= TargetMinimum())
+        const muted = sensorsMutedFor(sensorsNeutralFor(bg), bg)
+        expect(sensorsContrastRatio(muted, bg) >= sensorsTargetMinimum())
         i += 1
     }
-}
-
-test "median by luminance" {
-    const samples = [gray(0.0), gray(1.0), gray(0.2), gray(0.21), gray(0.19)]
-    const middle = medianByLuminance(samples)
-    expect(numeric.Abs(middle.R - 0.2) < 1e-9)
 }

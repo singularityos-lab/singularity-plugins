@@ -7,14 +7,8 @@ native_library c
 native_name disks-removable
 target linux
 source src
-dependency sinty ^0.1.35 registry foundation
-dependency sinty.collections ^0.1.0 registry foundation
-dependency sinty.i18n ^0.1.6 registry foundation
-dependency sinty.plugins ^0.2.7 registry foundation
-dependency sinty.services ^0.1.12 registry foundation
-dependency sit ^0.1.8 registry foundation
-dependency sit.gio ^0.1.16 registry foundation
-dependency sit.glib ^0.1.15 registry foundation
-dependency sit.gobject ^0.1.5 registry foundation
-dependency sit.pango ^0.1.0 registry foundation
-dependency texts ^0.1.13 registry foundation
+dependency sinty 0.1.62 path ../../libsinty-own/repo/sinty
+dependency sinty.services 0.1.23 path ../../libsinty-own/repo/services
+dependency sinty.shellplugins 0.1.0 path ../../libsinty-own/repo/shellplugins
+dependency sit 1.0.0 path ../../libsinty-own/sit/foundation/sit
+dependency sit.gio 1.0.0 path ../../libsinty-own/sit/foundation/gio

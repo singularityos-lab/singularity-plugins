@@ -1,501 +1,313 @@
 package singularity.plugin.backups_status
 
+import reals
 import sinty
-import sinty.i18n as i18n
-import sinty.plugins as plugins
+import sinty.shellplugins as plugins
 import sit
-import sit.glib as glib
-import sit.gobject as gobject
-import sit.pango as pango
-import std.format
+import sit.gio as gio
+import std.format as format
 import std.parse
 import std.text
 import texts
 
-fn daemonName() String { "dev.sinty.backups.Daemon" }
-
-fn daemonPath() String { "/dev/sinty/backups/Daemon" }
-
-fn daemonIface() String { "dev.sinty.backups.Daemon1" }
-
-fn appName() String { "dev.sinty.backups" }
-
-fn appPath() String { "/dev/sinty/backups" }
-
-fn homePrefix() String { "home" }
-
-fn tr(message String) String {
-    i18n.TrIn("singularity-backups", message)
+struct backupsStatusView {
+    tile plugins.QuickTile
+    indicator sit.MenuButton
+    ring sinty.CircularProgress
+    title sit.Label
+    detail sit.Label
 }
 
-fn trn(singular String, plural String, count i32) String {
-    i18n.TrNIn("singularity-backups", singular, plural, count)
+struct backupsStatusPage {
+    title sit.Label
+    detail sit.Label
+    bar sit.ProgressBar
+    primary sit.Button
 }
 
-fn storedInt(owner *void, key String) i64 {
-    const value = i64.From(sinty.ObjectNumber(owner, key, 0)) else {
-        return 0
+struct backupsStatusState {
+    shown Option<backupsStatusView>
+    page Option<backupsStatusPage>
+    present bool
+    configured bool
+    phase String
+    item String
+    problem String
+    destination String
+    fraction f64
+    last i64
+    watch u32
+    properties u32
+    progress u32
+}
+
+@threadlocal
+var backupsStatus backupsStatusState = backupsStatusState {
+    shown = .None page = .None present = false configured = false phase = "" item = "" problem = "" destination = "" fraction = 0.0 last = 0
+    watch = 0 properties = 0 progress = 0
+}
+
+struct backupsStatusFacts {
+    ready bool
+    active bool
+    phase String
+    item String
+    problem String
+    destination String
+    fraction f64
+    last i64
+}
+
+fn backupsStatusName() String { "dev.sinty.backups.Daemon" }
+fn backupsStatusPath() String { "/dev/sinty/backups/Daemon" }
+fn backupsStatusInterface() String { "dev.sinty.backups.Daemon1" }
+
+fn backupsStatusText(message String) String { gio.Dgettext("singularity-backups", message) }
+
+fn backupsStatusFill(template String, value String) String { gio.StrdupPrintf(backupsStatusText(template), [gio.PrintfS(value)]) }
+
+fn backupsStatusCount(one String, many String, count i64) String {
+    const total = match u64.From(count) {
+        Ok(found): found
+        Err(_): 0
     }
-    value
+    gio.StrdupPrintf(gio.Dngettext("singularity-backups", one, many, total), [gio.PrintfD(count)])
 }
 
-fn storeInt(owner *void, key String, value i64) void {
-    const number = f64.From(value) else { return }
-    sinty.SetObjectNumber(owner, key, number)
-}
-
-fn storedId(owner *void, key String) u32 {
-    const id = u32.From(storedInt(owner, key)) else { return 0 }
-    id
-}
-
-fn present(owner *void) bool {
-    sinty.ObjectText(owner, "present") == "yes"
-}
-
-fn configured(owner *void) bool {
-    present(owner) && sinty.ObjectText(owner, "configured") == "yes"
-}
-
-fn daemonState(owner *void) String {
-    sinty.ObjectText(owner, "state")
-}
-
-fn fraction(owner *void) f64 {
-    sinty.ObjectNumber(owner, "fraction", 0.0)
-}
-
-fn percent(owner *void) String {
-    const value = i64.From(fraction(owner) * 100.0 + 0.5) else {
-        return "0"
-    }
-    number(value)
-}
-
-fn number(value i64) String {
-    format.I64(value)
-}
-
-fn fromTree(path String) String {
-    if path == homePrefix() return ""
-    const prefix = homePrefix() + "/"
-    if text.StartsWith(path, prefix) {
-        const rest = text.Slice(path, text.ByteLen(prefix),
-            text.ByteLen(path)) else { return text.Copy(path) }
-        return rest
-    }
-    text.Copy(path)
-}
-
-fn localNumber(seconds i64, pattern String) i64 {
-    const value = parse.I64(sinty.FormatUnixLocal(seconds, pattern)) else {
-        return 0
-    }
-    value
-}
-
-fn relativeTime(when i64) String {
-    if when <= 0 return tr("Never")
-    const now = glib.GetRealTime() / 1000000
-    const diff = now - when
-    const clock = sinty.FormatUnixLocal(when, "%H:%M")
-    if diff >= 0 && diff < 60 return tr("Just now")
-    if diff >= 0 && diff < 3600 {
-        const minutes = i32.From(diff / 60) else { return clock }
-        return i18n.Fill1(trn("%d minute ago", "%d minutes ago", minutes),
-            number(diff / 60))
-    }
-    if diff < 0 && diff > -3600 {
-        const ahead = (diff - 59) / -60
-        const minutes = i32.From(ahead) else { return clock }
-        return i18n.Fill1(trn("In %d minute", "In %d minutes", minutes),
-            number(ahead))
-    }
-    const days = localNumber(now, "%j") - localNumber(when, "%j") +
-        (localNumber(now, "%Y") - localNumber(when, "%Y")) * 365
-    if days == 0 return i18n.Fill1(tr("Today, %s"), clock)
-    if days == 1 return i18n.Fill1(tr("Yesterday, %s"), clock)
-    if days == -1 return i18n.Fill1(tr("Tomorrow, %s"), clock)
-    if days > 1 && days < 7 {
-        return sinty.FormatUnixLocal(when, "%A") + ", " + clock
-    }
-    if localNumber(now, "%Y") == localNumber(when, "%Y") {
-        return texts.Trim(sinty.FormatUnixLocal(when, "%e %B")) + ", " + clock
-    }
-    texts.Trim(sinty.FormatUnixLocal(when, "%e %B %Y")) + ", " + clock
-}
-
-fn stateTitle(owner *void) String {
-    if !configured(owner) return tr("Not Set Up")
-    const state = daemonState(owner)
-    if state == "backing-up" {
-        return i18n.Fill1(tr("Backing Up, %d%%"), percent(owner))
-    }
-    if state == "restoring" return tr("Restoring")
-    if state == "verifying" {
-        return i18n.Fill1(tr("Verifying, %d%%"), percent(owner))
-    }
-    if state == "error" return tr("Backup Failed")
-    if state == "waiting" return tr("Waiting")
-    if state == "paused" return tr("Paused, Battery Low")
-    if storedInt(owner, "last-backup") > 0 return tr("Backed Up")
-    tr("Ready")
-}
-
-fn stateDetail(owner *void) String {
-    if !configured(owner) return tr("Choose a disk or folder to start")
-    const state = daemonState(owner)
-    if state == "backing-up" {
-        return fromTree(sinty.ObjectText(owner, "current-item"))
-    }
-    if state == "restoring" || state == "verifying" return ""
-    if state == "error" return sinty.ObjectText(owner, "last-error")
-    if state == "waiting" {
-        return i18n.Fill1(tr("Waiting for “%s”"),
-            sinty.ObjectText(owner, "destination-name"))
-    }
-    if state == "paused" {
-        return tr("Continues when the computer is plugged in")
-    }
-    i18n.Fill1(tr("Latest backup: %s"),
-        relativeTime(storedInt(owner, "last-backup")))
-}
-
-fn running(owner *void) bool {
-    if !present(owner) return false
-    const state = daemonState(owner)
-    state == "backing-up" || state == "restoring" || state == "verifying"
-}
-
-fn actionLabel(owner *void) String {
-    if running(owner) return tr("Stop")
-    if configured(owner) return tr("Back Up Now")
-    tr("Set Up Backups")
-}
-
-fn label(owner *void, key String) sit.Label {
-    sit.LabelFrom(sinty.ObjectPointer(owner, key), false)
-}
-
-fn update(owner *void) void {
-    const title = stateTitle(owner)
-    const detail = stateDetail(owner)
-    const active = running(owner)
-    var shownFraction = 0.0
-    if active {
-        shownFraction = fraction(owner)
-    }
-    const tile = sinty.ObjectPointer(owner, "tile")
-    plugins.QuickTileSetActive(tile, active)
-    if !active && configured(owner) && storedInt(owner, "last-backup") > 0 {
-        plugins.QuickTileSetSubtitle(tile,
-            relativeTime(storedInt(owner, "last-backup")))
-    } else {
-        plugins.QuickTileSetSubtitle(tile, title)
-    }
-
-    const indicator = sit.MenuButtonFrom(
-        sinty.ObjectPointer(owner, "indicator"), false)
-    indicator.SetVisible(active)
-    indicator.SetTooltipText(title)
-    const ring = sinty.CircularProgressFrom(sinty.ObjectPointer(owner, "ring"))
-    ring.SetFraction(shownFraction)
-    ring.SetColor(sinty.CurrentAccentHex())
-    label(owner, "popover-title").SetLabel(title)
-    const popoverDetail = label(owner, "popover-detail")
-    popoverDetail.SetLabel(detail)
-    popoverDetail.SetVisible(detail != "")
-
-    const statePointer = sinty.ObjectPointer(owner, "detail-state")
-    if isNull(statePointer) return
-    label(owner, "detail-state").SetLabel(title)
-    label(owner, "detail-times").SetLabel(detail)
-    const bar = sit.ProgressBarFrom(sinty.ObjectPointer(owner, "detail-bar"),
-        false)
-    bar.SetVisible(active)
-    bar.SetFraction(shownFraction)
-    const button = sit.ButtonFrom(sinty.ObjectPointer(owner, "detail-action"),
-        false)
-    button.SetLabel(actionLabel(owner))
-}
-
-fn callDaemon(method String) void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
-    }
-    bus.Call(daemonName(), daemonPath(), daemonIface(), method,
-        sinty.VariantTuple0(), 20000,
-        fn(reply Option<sinty.Variant>, problem String) void {
-            discard reply
-            if problem != "" {
-                glib.Warning("backups tile", problem)
-            }
+fn backupsStatusFacts() backupsStatusFacts {
+    backupsStatus.With(fn(state backupsStatusState) backupsStatusFacts {
+        const busy = text.Equal(state.phase, "backing-up") || text.Equal(state.phase, "restoring") || text.Equal(state.phase, "verifying")
+        backupsStatusFacts {
+            ready = state.present && state.configured active = state.present && busy
+            phase = text.Copy(state.phase) item = text.Copy(state.item) problem = text.Copy(state.problem)
+            destination = text.Copy(state.destination) fraction = state.fraction last = state.last
         }
-    )
+    })
 }
 
-fn openApp(actionName String) void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
+fn backupsStatusNumber(seconds i64, pattern String) i64 {
+    const value = parse.I64(sinty.FormatUnixLocal(seconds, pattern)) else { return 0 }
+    value
+}
+
+fn backupsStatusWhen(when i64) String {
+    if when <= 0 return backupsStatusText("Never")
+    const now = gio.GetRealTime() / 1000000
+    const passed = now - when
+    const clock = sinty.FormatUnixLocal(when, "%H:%M")
+    if passed >= 0 && passed < 60 return backupsStatusText("Just now")
+    if passed >= 0 && passed < 3600 return backupsStatusCount("%d minute ago", "%d minutes ago", passed / 60)
+    if passed < 0 && passed > -3600 return backupsStatusCount("In %d minute", "In %d minutes", (59 - passed) / 60)
+    const sameYear = backupsStatusNumber(now, "%Y") == backupsStatusNumber(when, "%Y")
+    const days = backupsStatusNumber(now, "%j") - backupsStatusNumber(when, "%j") +
+        (backupsStatusNumber(now, "%Y") - backupsStatusNumber(when, "%Y")) * 365
+    if days == 0 return backupsStatusFill("Today, %s", clock)
+    if days == 1 return backupsStatusFill("Yesterday, %s", clock)
+    if days == -1 return backupsStatusFill("Tomorrow, %s", clock)
+    if days > 1 && days < 7 return sinty.FormatUnixLocal(when, "%A") + ", " + clock
+    texts.Trim(sinty.FormatUnixLocal(when, if sameYear { "%e %B" } else { "%e %B %Y" })) + ", " + clock
+}
+
+fn backupsStatusTitle(facts backupsStatusFacts) String {
+    if !facts.ready return backupsStatusText("Not Set Up")
+    const percent = reals.Whole(facts.fraction * 100.0 + 0.5)
+    if facts.phase == "backing-up" return gio.StrdupPrintf(backupsStatusText("Backing Up, %d%%"), [gio.PrintfD(percent)])
+    if facts.phase == "restoring" return backupsStatusText("Restoring")
+    if facts.phase == "verifying" return gio.StrdupPrintf(backupsStatusText("Verifying, %d%%"), [gio.PrintfD(percent)])
+    if facts.phase == "error" return backupsStatusText("Backup Failed")
+    if facts.phase == "waiting" return backupsStatusText("Waiting")
+    if facts.phase == "paused" return backupsStatusText("Paused, Battery Low")
+    backupsStatusText(if facts.last > 0 { "Backed Up" } else { "Ready" })
+}
+
+fn backupsStatusDetail(facts backupsStatusFacts) String {
+    if !facts.ready return backupsStatusText("Choose a disk or folder to start")
+    if facts.phase == "backing-up" {
+        if facts.item == "home" return ""
+        if text.StartsWith(facts.item, "home/") return texts.Slice(facts.item, 5, text.ByteLen(facts.item))
+        return text.Copy(facts.item)
     }
+    if facts.phase == "restoring" || facts.phase == "verifying" return ""
+    if facts.phase == "error" return text.Copy(facts.problem)
+    if facts.phase == "waiting" return backupsStatusFill("Waiting for “%s”", facts.destination)
+    if facts.phase == "paused" return backupsStatusText("Continues when the computer is plugged in")
+    backupsStatusFill("Latest backup: %s", backupsStatusWhen(facts.last))
+}
+
+fn backupsStatusUpdate() void {
+    var front Option<backupsStatusView> = .None
+    var opened Option<backupsStatusPage> = .None
+    backupsStatus.Edit(fn(&state backupsStatusState) void capture(&front, &opened) {
+        front = state.shown
+        opened = state.page
+    })
+    const shown = front else { return }
+    const facts = backupsStatusFacts()
+    const title = backupsStatusTitle(facts)
+    const detail = backupsStatusDetail(facts)
+    const fraction = if facts.active { facts.fraction } else { 0.0 }
+    shown.tile.SetActive(facts.active)
+    shown.tile.SetSubtitle(if !facts.active && facts.ready && facts.last > 0 { backupsStatusWhen(facts.last) } else { title + "" })
+    shown.indicator.SetVisible(facts.active)
+    shown.indicator.SetTooltipText(title)
+    shown.ring.SetFraction(fraction)
+    shown.ring.SetColor(sinty.CurrentAccentHex())
+    shown.title.SetLabel(title)
+    shown.detail.SetLabel(detail)
+    shown.detail.SetVisible(detail != "")
+    const page = opened else { return }
+    page.title.SetLabel(title)
+    page.detail.SetLabel(detail)
+    page.bar.SetVisible(facts.active)
+    page.bar.SetFraction(fraction)
+    var primary = "Set Up Backups"
+    if facts.ready { primary = "Back Up Now" }
+    if facts.active { primary = "Stop" }
+    page.primary.SetLabel(backupsStatusText(primary))
+}
+
+fn backupsStatusReport(reply Option<sinty.Variant>, problem String) void {
+    discard reply
+    if problem != "" { sit.Warning("", "backups tile: " + problem) }
+}
+
+fn backupsStatusCall(method String) void {
+    const bus = sinty.SessionBus() else { return }
+    bus.Call(backupsStatusName(), backupsStatusPath(), backupsStatusInterface(), method, sinty.VariantTuple0(), 20000,
+        fn(reply Option<sinty.Variant>, problem String) void { backupsStatusReport(reply, problem) })
+}
+
+fn backupsStatusOpen(name String) void {
+    const bus = sinty.SessionBus() else { return }
     var platform = sinty.NewVariantBuilder("a{sv}")
-    if actionName == "" {
-        bus.Call(appName(), appPath(), "org.freedesktop.Application",
-            "Activate", sinty.VariantTuple1(platform.End()), 20000,
-            fn(reply Option<sinty.Variant>, problem String) void {
-                discard reply
-                if problem != "" {
-                    glib.Warning("backups tile", problem)
-                }
-            }
-        )
+    if name == "" {
+        bus.Call("dev.sinty.backups", "/dev/sinty/backups", "org.freedesktop.Application", "Activate", sinty.VariantTuple1(platform.End()), 20000,
+            fn(reply Option<sinty.Variant>, problem String) void { backupsStatusReport(reply, problem) })
         return
     }
     var arguments = sinty.NewVariantBuilder("av")
-    bus.Call(appName(), appPath(), "org.freedesktop.Application",
-        "ActivateAction",
-        sinty.VariantTuple3(sinty.VariantText(actionName), arguments.End(),
-            platform.End()), 20000,
+    bus.Call("dev.sinty.backups", "/dev/sinty/backups", "org.freedesktop.Application", "ActivateAction",
+        sinty.VariantTuple3(sinty.VariantText(name), arguments.End(), platform.End()), 20000,
+        fn(reply Option<sinty.Variant>, problem String) void { backupsStatusReport(reply, problem) })
+}
+
+fn backupsStatusStart(cancel bool) void {
+    const facts = backupsStatusFacts()
+    if !facts.ready {
+        backupsStatusOpen("")
+        return
+    }
+    if facts.phase == "backing-up" {
+        if cancel { backupsStatusCall("Cancel") }
+        return
+    }
+    backupsStatusCall("BackUpNow")
+}
+
+fn backupsStatusApply(properties sinty.Variant) void {
+    backupsStatus.Edit(fn(&state backupsStatusState) void capture(properties) {
+        var index = 0
+        while index < properties.Len() {
+            const entry = properties.At(index)
+            index += 1
+            const name = entry.At(0).Text()
+            const value = entry.At(1).Unboxed()
+            if name == "State" { state.phase = value.Text() }
+            if name == "Fraction" { state.fraction = value.Double() }
+            if name == "CurrentItem" { state.item = value.Text() }
+            if name == "LastBackup" { state.last = value.Int64() }
+            if name == "LastError" { state.problem = value.Text() }
+            if name == "DestinationName" { state.destination = value.Text() }
+            if name == "Configured" { state.configured = value.Bool() }
+        }
+    })
+}
+
+fn backupsStatusRead() void {
+    const bus = sinty.SessionBus() else { return }
+    bus.CallWith(backupsStatusName(), backupsStatusPath(), "org.freedesktop.DBus.Properties", "GetAll",
+        sinty.VariantTuple1(sinty.VariantText(backupsStatusInterface())), sinty.BusCallNoAutoStart(), 5000,
         fn(reply Option<sinty.Variant>, problem String) void {
-            discard reply
-            if problem != "" {
-                glib.Warning("backups tile", problem)
-            }
-        }
-    )
-}
-
-fn onPrimary(owner *void) void {
-    if !configured(owner) {
-        openApp("")
-        return
-    }
-    if daemonState(owner) == "backing-up" {
-        callDaemon("Cancel")
-        return
-    }
-    callDaemon("BackUpNow")
-}
-
-fn onTileClicked(owner *void) void {
-    if !configured(owner) {
-        openApp("")
-        return
-    }
-    if daemonState(owner) == "backing-up" return
-    callDaemon("BackUpNow")
-}
-
-fn applyProperty(owner *void, name String, value sinty.Variant) void {
-    if name == "State" {
-        sinty.SetObjectText(owner, "state", value.Text())
-        return
-    }
-    if name == "Fraction" {
-        sinty.SetObjectNumber(owner, "fraction", value.Double())
-        return
-    }
-    if name == "CurrentItem" {
-        sinty.SetObjectText(owner, "current-item", value.Text())
-        return
-    }
-    if name == "LastBackup" {
-        storeInt(owner, "last-backup", value.Int64())
-        return
-    }
-    if name == "LastError" {
-        sinty.SetObjectText(owner, "last-error", value.Text())
-        return
-    }
-    if name == "DestinationName" {
-        sinty.SetObjectText(owner, "destination-name", value.Text())
-        return
-    }
-    if name == "Configured" {
-        if value.Bool() {
-            sinty.SetObjectText(owner, "configured", "yes")
-            return
-        }
-        sinty.SetObjectText(owner, "configured", "no")
-    }
-}
-
-fn applyProperties(owner *void, properties sinty.Variant) void {
-    var index i32 = 0
-    while index < properties.Len() {
-        const entry = properties.At(index)
-        applyProperty(owner, entry.At(0).Text(), entry.At(1).Unboxed())
-        index += 1
-    }
-}
-
-fn readDaemon(owner *void) void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
-    }
-    const held = gobject.Ref(owner)
-    bus.CallWith(daemonName(), daemonPath(),
-        "org.freedesktop.DBus.Properties", "GetAll",
-        sinty.VariantTuple1(sinty.VariantText(daemonIface())),
-        sinty.BusCallNoAutoStart(), 5000,
-        fn(reply Option<sinty.Variant>, problem String) void capture(held) {
             discard problem
-            if !sinty.ObjectHas(held, "closed") {
-                match reply {
-                    Some(found): {
-                        sinty.SetObjectText(held, "present", "yes")
-                        applyProperties(held, found.At(0))
-                    }
-                    None: {
-                        sinty.SetObjectText(held, "present", "no")
-                    }
-                }
-                update(held)
+            const present = reply.IsSome()
+            backupsStatus.Edit(fn(&state backupsStatusState) void capture(present) { state.present = present })
+            match reply {
+                Some(found): backupsStatusApply(found.At(0))
+                None: {}
             }
-            gobject.Unref(held)
-        }
-    )
+            backupsStatusUpdate()
+        })
 }
 
-fn wantsDaemon() bool {
-    const settings = match sinty.SafeSettings("dev.sinty.backups") {
-        Some(found): found
-        None: { return false }
-    }
-    settings.GetString("destination-kind") != ""
-}
-
-fn startDaemon() void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
-    }
-    bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus",
-        "org.freedesktop.DBus", "StartServiceByName",
-        sinty.VariantTuple2(sinty.VariantText(daemonName()),
-            sinty.VariantUint32(0)), 20000,
-        fn(reply Option<sinty.Variant>, problem String) void {
-            discard reply
-            discard problem
-        }
-    )
-}
-
-fn watchDaemon(owner *void) void {
-    const bus = match sinty.SessionBus() {
-        Some(found): found
-        None: { return }
-    }
-    const changed = bus.Subscribe(daemonName(),
-        "org.freedesktop.DBus.Properties", "PropertiesChanged", daemonPath(),
-        daemonIface(),
-        fn(sender String, parameters sinty.Variant) void capture(owner) {
+fn backupsStatusWatch() void {
+    const bus = sinty.SessionBus() else { return }
+    const properties = bus.Subscribe(backupsStatusName(), "org.freedesktop.DBus.Properties", "PropertiesChanged", backupsStatusPath(),
+        backupsStatusInterface(), fn(sender String, parameters sinty.Variant) void {
             discard sender
             if !parameters.Is("(sa{sv}as)") return
-            applyProperties(owner, parameters.At(1))
-            update(owner)
-        }
-    )
-    storeInt(owner, "properties", i64.From(changed))
-    const progress = bus.Subscribe(daemonName(), daemonIface(), "Progress",
-        daemonPath(), "",
-        fn(sender String, parameters sinty.Variant) void capture(owner) {
+            backupsStatusApply(parameters.At(1))
+            backupsStatusUpdate()
+        })
+    const progress = bus.Subscribe(backupsStatusName(), backupsStatusInterface(), "Progress", backupsStatusPath(), "",
+        fn(sender String, parameters sinty.Variant) void {
             discard sender
             if !parameters.Is("(dss)") return
-            sinty.SetObjectNumber(owner, "fraction", parameters.At(0).Double())
-            sinty.SetObjectText(owner, "current-item", parameters.At(2).Text())
-            update(owner)
-        }
-    )
-    storeInt(owner, "progress", i64.From(progress))
-    const watch = bus.WatchName(daemonName(), fn(found bool) void capture(owner) {
-        if found {
-            readDaemon(owner)
+            backupsStatus.Edit(fn(&state backupsStatusState) void capture(parameters) {
+                state.fraction = parameters.At(0).Double()
+                state.item = parameters.At(2).Text()
+            })
+            backupsStatusUpdate()
+        })
+    const watch = bus.WatchName(backupsStatusName(), fn(present bool) void {
+        if present {
+            backupsStatusRead()
             return
         }
-        sinty.SetObjectText(owner, "present", "no")
-        update(owner)
+        backupsStatus.Edit(fn(&state backupsStatusState) void { state.present = false })
+        backupsStatusUpdate()
     })
-    storeInt(owner, "watch", i64.From(watch))
-    if wantsDaemon() {
-        startDaemon()
-    }
-    readDaemon(owner)
-}
-
-fn buildIndicator(owner *void) void {
-    const indicator = sit.NewMenuButton()
-    indicator.AddCssClass("flat")
-    indicator.AddCssClass("panel-button")
-    const ring = sinty.NewCircularProgress(16)
-    indicator.SetChild(ring.Widget)
-    const box = sit.NewBox(.Vertical, 6)
-    box.SetMarginStart(12)
-    box.SetMarginEnd(12)
-    box.SetMarginTop(10)
-    box.SetMarginBottom(10)
-    const title = sit.NewLabel("")
-    title.AddCssClass("heading")
-    title.SetXalign(0.0)
-    box.Append(title)
-    const detail = sit.NewLabel("")
-    detail.AddCssClass("dim-label")
-    detail.SetXalign(0.0)
-    detail.SetWrap(true)
-    detail.SetMaxWidthChars(32)
-    box.Append(detail)
-    const buttons = sit.NewBox(.Horizontal, 8)
-    buttons.SetHalign(.End)
-    buttons.SetMarginTop(6)
-    const stop = sit.NewButtonWithLabel(tr("Stop"))
-    stop.AddCssClass("pill")
-    discard stop.ConnectClicked(fn() void capture(owner) {
-        if present(owner) {
-            callDaemon("Cancel")
+    backupsStatus.Edit(fn(&state backupsStatusState) void capture(properties, progress, watch) {
+        state.properties = properties
+        state.progress = progress
+        state.watch = watch
+    })
+    match sinty.SafeSettings("dev.sinty.backups") {
+        Some(settings): {
+            if settings.GetString("destination-kind") != "" {
+                bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "StartServiceByName",
+                    sinty.VariantTuple2(sinty.VariantText(backupsStatusName()), sinty.VariantUint32(0)), 20000,
+                    fn(reply Option<sinty.Variant>, problem String) void {
+                        discard reply
+                        discard problem
+                    })
+            }
         }
-    })
-    buttons.Append(stop)
-    const open = sit.NewButtonWithLabel(tr("Open Backups"))
-    open.AddCssClass("pill")
-    discard open.ConnectClicked(fn() void {
-        openApp("")
-    })
-    buttons.Append(open)
-    box.Append(buttons)
-    const popover = sit.NewPopover()
-    popover.SetChild(box)
-    indicator.SetPopover(popover)
-    indicator.SetVisible(false)
-    sinty.SetObjectReference(owner, "indicator", indicator.Pointer())
-    sinty.SetObjectReference(owner, "ring", ring.Widget.Pointer())
-    sinty.SetObjectReference(owner, "popover-title", title.Pointer())
-    sinty.SetObjectReference(owner, "popover-detail", detail.Pointer())
+        None: {}
+    }
+    backupsStatusRead()
 }
 
-fn buildDetail(owner *void) *void {
+fn backupsStatusPill(label String, $clicked fn() void) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.AddCssClass("pill")
+    discard button.OnClicked($clicked)
+    button
+}
+
+fn backupsStatusPageNew() sit.WidgetRef {
     const box = sit.NewBox(.Vertical, 12)
-    box.SetMarginTop(12)
-    box.SetMarginBottom(12)
-    box.SetMarginStart(12)
-    box.SetMarginEnd(12)
-    const icon = sit.NewImageFromIconName("dev.sinty.backups")
-    icon.SetPixelSize(64)
-    box.Append(icon)
-    const state = sit.NewLabel("")
-    state.AddCssClass("title-3")
-    state.SetWrap(true)
-    state.SetJustify(.Center)
-    box.Append(state)
-    const times = sit.NewLabel("")
-    times.AddCssClass("dim-label")
-    times.SetWrap(true)
-    times.SetJustify(.Center)
-    times.SetEllipsize(pango.EllipsizeMode.Middle)
-    times.SetMaxWidthChars(34)
-    box.Append(times)
+    plugins.SetPluginMargins(box, 12, 12)
+    box.Append(plugins.PluginIcon("dev.sinty.backups", 64))
+    const title = plugins.PluginLabel("", ["title-3"])
+    title.SetWrap(true)
+    title.SetJustify(.Center)
+    box.Append(title)
+    const detail = plugins.PluginLabel("", ["dim-label"])
+    detail.SetWrap(true)
+    detail.SetJustify(.Center)
+    detail.SetEllipsize(.Middle)
+    detail.SetMaxWidthChars(34)
+    box.Append(detail)
     const bar = sit.NewProgressBar()
     box.Append(bar)
     const buttons = sit.NewFlowBox()
@@ -505,133 +317,102 @@ fn buildDetail(owner *void) *void {
     buttons.SetColumnSpacing(8)
     buttons.SetRowSpacing(8)
     buttons.SetHomogeneous(true)
-    const primary = sit.NewButtonWithLabel("")
-    primary.AddCssClass("pill")
+    const primary = backupsStatusPill("", fn() void { backupsStatusStart(true) })
     primary.AddCssClass("suggested-action")
-    discard primary.ConnectClicked(fn() void capture(owner) {
-        onPrimary(owner)
-    })
     buttons.Append(primary)
-    const browse = sit.NewButtonWithLabel(tr("Browse Backups"))
-    browse.AddCssClass("pill")
-    discard browse.ConnectClicked(fn() void {
-        openApp("browse-home")
-    })
-    buttons.Append(browse)
+    buttons.Append(backupsStatusPill(backupsStatusText("Browse Backups"), fn() void { backupsStatusOpen("browse-home") }))
     box.Append(buttons)
-    sinty.SetObjectPointer(owner, "detail-state", state.Pointer())
-    sinty.SetObjectPointer(owner, "detail-times", times.Pointer())
-    sinty.SetObjectPointer(owner, "detail-bar", bar.Pointer())
-    sinty.SetObjectPointer(owner, "detail-action", primary.Pointer())
-    discard box.ConnectDestroy(fn() void capture(owner) {
-        forgetDetail(owner)
+    backupsStatus.Edit(fn(&state backupsStatusState) void capture(title, detail, bar, primary) {
+        state.page = .Some(backupsStatusPage { title = title detail = detail bar = bar primary = primary })
     })
-    update(owner)
-    gobject.Own(box.Pointer(), false)
+    discard box.OnDestroy(fn() void { backupsStatus.Edit(fn(&state backupsStatusState) void { state.page = .None }) })
+    backupsStatusUpdate()
+    box.AsWidget()
 }
 
-fn forgetDetail(owner *void) void {
-    sinty.ForgetObjectData(owner, "detail-state")
-    sinty.ForgetObjectData(owner, "detail-times")
-    sinty.ForgetObjectData(owner, "detail-bar")
-    sinty.ForgetObjectData(owner, "detail-action")
+/// The state of Backups as a tile, and its progress in the panel while it works.
+fn backupsStatusActivate(context plugins.PluginContext) void {
+    const tile = plugins.NewQuickTile("dev.sinty.backups.status", backupsStatusText("Backups"), "document-open-recent-symbolic")
+    tile.SetToggleable(false)
+    tile.SetDetailTitle(backupsStatusText("Backups"))
+    discard tile.OnEvent(fn(event QuickTileEvent) void {
+        match event {
+            Clicked: backupsStatusStart(false)
+            _: {}
+        }
+    })
+    tile.SetDetailPage(fn() sit.WidgetRef { backupsStatusPageNew() })
+    const indicator = sit.NewMenuButton()
+    indicator.AddCssClass("flat")
+    indicator.AddCssClass("panel-button")
+    const ring = sinty.NewCircularProgress(16)
+    indicator.SetChild(ring.Widget)
+    const box = sit.NewBox(.Vertical, 6)
+    plugins.SetPluginMargins(box, 12, 10)
+    const title = plugins.PluginLabel("", ["heading"])
+    title.SetXalign(0.0)
+    box.Append(title)
+    const detail = plugins.PluginLabel("", ["dim-label"])
+    detail.SetXalign(0.0)
+    detail.SetWrap(true)
+    detail.SetMaxWidthChars(32)
+    box.Append(detail)
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetHalign(.End)
+    buttons.SetMarginTop(6)
+    buttons.Append(backupsStatusPill(backupsStatusText("Stop"), fn() void {
+        if backupsStatus.With(fn(state backupsStatusState) bool { state.present }) { backupsStatusCall("Cancel") }
+    }))
+    buttons.Append(backupsStatusPill(backupsStatusText("Open Backups"), fn() void { backupsStatusOpen("") }))
+    box.Append(buttons)
+    const popover = sit.NewPopover()
+    popover.SetChild(box)
+    indicator.SetPopover(popover)
+    indicator.SetVisible(false)
+    backupsStatus.Edit(fn(&state backupsStatusState) void capture(tile, indicator, ring, title, detail) {
+        state.shown = .Some(backupsStatusView { tile = tile indicator = indicator ring = ring title = title detail = detail })
+        state.present = false
+    })
+    context.AddQuickTile(tile)
+    context.AddPanelWidget(indicator, .End)
+    backupsStatusUpdate()
+    backupsStatusWatch()
 }
 
-fn activate(owner *void, context *void) void {
-    sinty.ForgetObjectData(owner, "closed")
-    i18n.BindDomain("singularity-backups", i18n.ProgramLocaleDirectory())
-    sinty.SetObjectReference(owner, "context", context)
-    sinty.SetObjectText(owner, "present", "no")
-
-    const tile = plugins.NewQuickTile("dev.sinty.backups.status",
-        tr("Backups"), "document-open-recent-symbolic")
-    plugins.QuickTileSetToggleable(tile, false)
-    plugins.QuickTileSetDetailTitle(tile, tr("Backups"))
-    sinty.SetObjectReference(owner, "tile", tile)
-    gobject.Unref(tile)
-    discard plugins.QuickTileConnectClicked(tile, fn() void capture(owner) {
-        onTileClicked(owner)
+fn backupsStatusDeactivate() void {
+    var front Option<backupsStatusView> = .None
+    var watch u32 = 0
+    var properties u32 = 0
+    var progress u32 = 0
+    backupsStatus.Edit(fn(&state backupsStatusState) void capture(&front, &watch, &properties, &progress) {
+        front = replace state.shown with .None
+        state.page = .None
+        watch = replace state.watch with 0
+        properties = replace state.properties with 0
+        progress = replace state.progress with 0
     })
-    plugins.QuickTileSetDetailPage(tile, fn() *void capture(owner) {
-        buildDetail(owner)
-    })
-    buildIndicator(owner)
-
-    const ctx = plugins.PluginContextFrom(context, false)
-    ctx.AddQuickTile(tile)
-    ctx.AddPanelWidget(sinty.ObjectPointer(owner, "indicator"),
-        sit.AlignValue(.End))
-    update(owner)
-    watchDaemon(owner)
-}
-
-fn deactivate(owner *void) void {
-    sinty.SetObjectText(owner, "closed", "yes")
+    const shown = front else { return }
     match sinty.SessionBus() {
         Some(bus): {
-            const watch = storedId(owner, "watch")
-            if watch != 0 { bus.Unsubscribe(watch) }
-            const changed = storedId(owner, "properties")
-            if changed != 0 { bus.Unsubscribe(changed) }
-            const progress = storedId(owner, "progress")
-            if progress != 0 { bus.Unsubscribe(progress) }
+            bus.Unsubscribe(watch)
+            bus.Unsubscribe(properties)
+            bus.Unsubscribe(progress)
         }
         None: {}
     }
-    storeInt(owner, "watch", 0)
-    storeInt(owner, "properties", 0)
-    storeInt(owner, "progress", 0)
-    const context = sinty.ObjectPointer(owner, "context")
-    if isNull(context) return
-    const ctx = plugins.PluginContextFrom(context, false)
-    ctx.RemoveQuickTile(sinty.ObjectPointer(owner, "tile"))
-    ctx.RemovePanelWidget(sinty.ObjectPointer(owner, "indicator"))
-    forgetDetail(owner)
+    plugins.PluginContext {}.RemoveQuickTile(shown.tile)
+    plugins.PluginContext {}.RemovePanelWidget(shown.indicator)
 }
 
-extern c fn statusActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_backups_status_activate {
-    activate(instance, context)
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-extern c fn statusDeactivate(
-    instance *void
-) void as singularity_plugin_backups_status_deactivate {
-    deactivate(instance)
-}
-
-extern c fn statusSettingsWidget(
-    instance *void
-) *void as singularity_plugin_backups_status_settings {
-    discard instance
-    // SAFETY: null tells the shell the plugin has no settings page.
-    unsafe {
-        return null<*void>()
-    }
-}
-
-extern c fn statusIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_backups_status_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = statusActivate
-    const deact extern c fn(*void) void = statusDeactivate
-    const settings extern c fn(*void) *void = statusSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = statusIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "BackupsStatusPlugin",
-        pointerAddress(init)
-    )
+extern c fn PluginEntry() String as singularity_backups_status_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void { backupsStatusActivate(context) }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            backupsStatusDeactivate()
+        }
+        SettingsWidget = plugins.NoSettings
+    }).Handle()
 }

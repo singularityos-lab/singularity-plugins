@@ -1,72 +1,274 @@
 package singularity.plugin.telegram_dock
 
 import sinty
-import sinty.plugins as plugins
+import sinty.collections as col
+import sinty.shellplugins as plugins
 import sit
-import sit.display
-import sit.glib as glib
-import sit.gobject as gobject
-import std.format
+import sit.gio as gio
 import std.text
+import texts
 
-export c var tgContextAddr usize as singularity_plugin_tg_ctx = 0
-export c var tgExtAddr usize as singularity_plugin_tg_ext = 0
-export c var tgNotifHandler u64 as singularity_plugin_tg_notif = 0
-export c var tgClosedHandler u64 as singularity_plugin_tg_closed = 0
+fn messagingDockLimit() i32 { 5 }
+fn messagingDockExpiry() i64 { 3600000000 }
 
-extern c fn tgMatches(
-    instance *void,
-    appId *const u8
-) i32 as singularity_plugin_tg_matches {
-    const id = glib.TextFromPointer(appId)
-    if chatKey(chatStore(instance), id) != "" return 1
-    0
+fn messagingDockCss() String {
+    ".dock-suffix-bubble.telegram-avatar-bubble { padding: 1px; background-color: transparent; }\n" +
+    ".dock-suffix-bubble.telegram-avatar-bubble:hover { background-color: alpha(@text_color, 0.15); }\n" +
+    ".telegram-avatar { border-radius: 9999px; background-color: alpha(@text_color, 0.10); }\n" +
+    ".telegram-avatar-fallback { color: alpha(@text_color, 0.7); padding: 3px; }\n" +
+    ".dock-suffix-badge.telegram-unread-badge { min-width: 14px; min-height: 14px; padding: 0 4px; font-size: 10px;" +
+    " margin-top: -3px; margin-right: -3px; box-shadow: 0 0 0 2px @window_bg_color; }\n"
 }
 
-extern c fn tgIconOverride(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_tg_icon {
-    discard instance
-    discard appId
-    // SAFETY: null keeps the default dock icon.
-    unsafe {
-        return null<*void>()
-    }
+struct messagingChat {
+    id u64
+    app String
+    sender String
+    message String
+    avatar String
+    unread i32
+    received i64
+    notifications col.Vec<u32>
 }
 
-fn avatar(path String) sit.Image {
-    const img = sit.NewImageFromIconName("avatar-default-symbolic")
-    img.SetPixelSize(28)
-    img.AddCssClass("telegram-avatar")
-    const localPath = if text.StartsWith(path, "file://") {
-        sinty.PathFromUri(path)
-    } else { text.Copy(path) }
-    if localPath != "" {
-        match display.NewTextureFromFilename(localPath) {
-            Ok(texture): {
-                img.SetFromPaintable(texture)
-                img.SetOverflow(.Hidden)
-                return $img
+/// The chats are kept oldest first, with the newest message of each sender.
+struct messagingDockState {
+    extension Option<plugins.DockItemExtension>
+    style Option<sit.CssProvider>
+    handler i32
+    apps col.Map<String>
+    chats col.Vec<messagingChat>
+}
+
+@threadlocal
+var messagingDock messagingDockState = messagingDockState {
+    extension = .None style = .None handler = -1 apps = col.NewMap<String>() chats = col.NewVec<messagingChat>()
+}
+
+fn messagingDockChanged(appId String) void {
+    const extension = messagingDock.With(fn(state messagingDockState) Option<plugins.DockItemExtension> {
+            plugins.SameExtension(state.extension)
+        }) else { return }
+    extension.EmitChanged(appId)
+}
+
+fn messagingDockCompact(value String) String {
+    texts.Replace(texts.Replace(texts.Replace(texts.Replace(value, " ", ""), "-", ""), "_", ""), ".", "")
+}
+
+fn messagingDockEitherContains(first String, second String) bool {
+    text.Contains(first, second) || text.Contains(second, first)
+}
+
+/// The key of the messaging app a notification comes from, when its desktop file says it is one.
+fn messagingDockResolve(appName String) Option<String> {
+    if appName == "" return .None
+    const known = messagingDock.With(fn(state messagingDockState) Option<String> capture(appName) {
+            var found Option<String> = .None
+            discard state.apps.Visit(appName, fn(value String) void capture(&found) { found = .Some(text.Copy(value)) })
+            found
+        })
+    if known.IsSome() return known
+    const needle = gio.Utf8Strdown(appName)
+    const compact = messagingDockCompact(needle)
+    var hit = ""
+    gio.AppInfoGetAll().Each(fn(index i32, info gio.AppInfo) void capture(needle, compact, &hit) {
+        discard index
+        if hit != "" return
+        const categories = info.GetCategories() else { return }
+        if !text.Contains(categories, "InstantMessaging") && !text.Contains(categories, "Chat") && !text.Contains(categories, "IRCClient") return
+        const id = info.GetId() else { return }
+        const name = gio.Utf8Strdown(info.GetName())
+        const key = plugins.PluginAppKey(id)
+        if messagingDockEitherContains(name, needle) || messagingDockEitherContains(messagingDockCompact(name), compact)
+        || messagingDockEitherContains(key, needle) || messagingDockEitherContains(messagingDockCompact(key), compact) { hit = text.Copy(key) }
+    })
+    if hit == "" return .None
+    messagingDock.Edit(fn(&state messagingDockState) void capture(appName, hit) { state.apps.Set(text.Copy(appName), text.Copy(hit)) })
+    .Some(hit)
+}
+
+fn messagingDockReceived(notification plugins.PluginNotification) void {
+    const app = messagingDockResolve(notification.AppName) else { return }
+    var sender = text.Copy(notification.Summary)
+    if sender == "" { sender = text.Copy(notification.AppName) }
+    var avatar = ""
+    if text.StartsWith(notification.Icon, "/") || text.StartsWith(notification.Icon, "file://") { avatar = text.Copy(notification.Icon) }
+    const id = notification.Id
+    const body = text.Copy(notification.Body)
+    messagingDock.Edit(fn(&state messagingDockState) void capture(app, sender, avatar, id, body) {
+        var at = -1
+        var count = 0
+        var oldest = -1
+        state.chats.Each(fn(index i32, chat messagingChat) void capture(app, sender, &at, &count, &oldest) {
+            if chat.app != app return
+            count += 1
+            if oldest < 0 { oldest = index }
+            if chat.sender == sender { at = index }
+        })
+        var chat = messagingChat {
+            id = sinty.NewStateId() app = text.Copy(app) sender = text.Copy(sender) message = text.Copy(body)
+            avatar = text.Copy(avatar) unread = 1 received = gio.GetMonotonicTime() notifications = col.NewVec<u32>()
+        }
+        if at >= 0 {
+            const before = state.chats.RemoveAt(at)
+            chat.unread = before.unread + 1
+            before.notifications.Each(fn(index i32, held u32) void capture(&chat) {
+                discard index
+                chat.notifications.Push(held)
+            })
+            if avatar == "" { chat.avatar = text.Copy(before.avatar) }
+        }
+        chat.notifications.Push(id)
+        state.chats.Push($chat)
+        if at < 0 && count >= messagingDockLimit() { discard state.chats.RemoveAt(oldest) }
+    })
+    messagingDockChanged("")
+}
+
+/// Follows what the user dismissed elsewhere. A popup that only expired stays in the
+/// notification center, so its chat stays too.
+fn messagingDockClosed(closure plugins.NotificationClosure) void {
+    if closure.Reason == 1 return
+    const id = closure.Id
+    const changed = messagingDock.Edit(fn(&state messagingDockState) bool capture(id) {
+            var index = 0
+            while index < state.chats.Len() {
+                var hit = false
+                var empty = false
+                discard state.chats.Edit(index, fn(&chat messagingChat) void capture(id, &hit, &empty) {
+                        var at = -1
+                        chat.notifications.Each(fn(position i32, held u32) void capture(id, &at) {
+                            if held == id { at = position }
+                        })
+                        if at < 0 return
+                        discard chat.notifications.RemoveAt(at)
+                        if chat.unread > 0 { chat.unread -= 1 }
+                        hit = true
+                        empty = chat.notifications.Len() == 0 || chat.unread == 0
+                    })
+                if hit {
+                    if empty { discard state.chats.RemoveAt(index) }
+                    return true
+                }
+                index += 1
             }
+            false
+        })
+    if changed { messagingDockChanged("") }
+}
+
+fn messagingDockExpire() bool {
+    const now = gio.GetMonotonicTime()
+    messagingDock.Edit(fn(&state messagingDockState) bool capture(now) {
+        var removed = false
+        var index = state.chats.Len() - 1
+        while index >= 0 {
+            var stale = false
+            discard state.chats.Visit(index, fn(chat messagingChat) void capture(now, &stale) { stale = now - chat.received > messagingDockExpiry() })
+            if stale {
+                discard state.chats.RemoveAt(index)
+                removed = true
+            }
+            index -= 1
+        }
+        removed
+    })
+}
+
+fn messagingDockMatches(appId String) bool {
+    const key = plugins.PluginAppKey(appId)
+    messagingDock.With(fn(state messagingDockState) bool capture(key) {
+        var any = false
+        state.chats.Each(fn(index i32, chat messagingChat) void capture(key, &any) {
+            discard index
+            if chat.app == key { any = true }
+        })
+        any
+    })
+}
+
+fn messagingDockAvatar(path String) sit.Image {
+    var target = text.Copy(path)
+    if text.StartsWith(path, "file://") {
+        const local = gio.UriUnescape(texts.Slice(path, 7, text.ByteLen(path)), "", false) else { "" }
+        target = local
+    }
+    const image = sit.NewImageFromIconName("avatar-default-symbolic")
+    image.SetPixelSize(28)
+    image.AddCssClass("telegram-avatar")
+    if target == "" || !gio.FileTest(target, gio.FileTestExists()) {
+        image.AddCssClass("telegram-avatar-fallback")
+        return image
+    }
+    image.SetOverflow(.Hidden)
+    const texture = sit.NewTextureFromFilenameAt(target, 112, 112, false) else {
+        image.AddCssClass("telegram-avatar-fallback")
+        return image
+    }
+    image.SetFromPaintable(texture)
+    image
+}
+
+fn messagingDockOpen(app String, id u64) void {
+    const taken = messagingDock.Edit(fn(&state messagingDockState) Option<messagingChat> capture(id) {
+            var at = -1
+            state.chats.Each(fn(index i32, chat messagingChat) void capture(id, &at) {
+                if chat.id == id { at = index }
+            })
+            if at < 0 return .None
+            .Some(state.chats.RemoveAt(at))
+        })
+    match taken {
+        Some(chat): chat.notifications.Each(fn(index i32, notification u32) void {
+            discard index
+            plugins.PluginContext {}.DismissNotification(notification)
+        })
+        None: {}
+    }
+    messagingDockChanged("")
+    messagingDockLaunch(app)
+}
+
+fn messagingDockLaunch(app String) void {
+    const candidates = [app + ".desktop", texts.Replace(app, "-", ".") + ".desktop", texts.Replace(app, "_", ".") + ".desktop"]
+    var index usize = 0
+    while index < len(candidates) {
+        match gio.NewDesktopAppInfo(candidates[index]) {
+            Some(info): {
+                match info.Launch(col.NewVec<String>()) {
+                    Ok: { return }
+                    Err(_): {}
+                }
+            }
+            None: {}
+        }
+        index += 1
+    }
+    var done = false
+    gio.AppInfoGetAll().Each(fn(position i32, info gio.AppInfo) void capture(app, &done) {
+        discard position
+        if done return
+        const id = info.GetId() else { return }
+        if !text.Equal(plugins.PluginAppKey(id), app) return
+        match info.Launch(col.NewVec<String>()) {
+            Ok: { done = true }
             Err(_): {}
         }
-    }
-    img.AddCssClass("telegram-avatar-fallback")
-    img
+    })
 }
 
-fn bubble(row sinty.Variant) sit.Button {
-    const btn = sit.NewButton()
-    btn.SetHasFrame(false)
-    btn.AddCssClass("dock-suffix-bubble")
-    btn.AddCssClass("telegram-avatar-bubble")
+fn messagingDockBubble(chat messagingChat) sit.Button {
+    const button = sit.NewButton()
+    button.SetHasFrame(false)
+    button.AddCssClass("dock-suffix-bubble")
+    button.AddCssClass("telegram-avatar-bubble")
     const overlay = sit.NewOverlay()
-    overlay.SetChild(avatar(row.LookupText("avatar", "")))
-    const count = liveIds(row).Len()
-    if count > 1 {
-        const label = if count > 99 { "99+" } else { format.I32(count) }
-        const badge = sit.NewLabel(label)
+    overlay.SetChild(messagingDockAvatar(chat.avatar))
+    if chat.unread > 1 {
+        var count = "99+"
+        if chat.unread <= 99 { count = gio.StrdupPrintf("%d", [gio.PrintfD(i64.From(chat.unread))]) }
+        const badge = sit.NewLabel(count)
         badge.AddCssClass("dock-suffix-badge")
         badge.AddCssClass("telegram-unread-badge")
         badge.SetHalign(.End)
@@ -74,212 +276,87 @@ fn bubble(row sinty.Variant) sit.Button {
         badge.SetCanTarget(false)
         overlay.AddOverlay(badge)
     }
-    btn.SetChild(overlay)
-    const sender = row.LookupText("sender", "")
-    const app = row.LookupText("app", "")
-    btn.SetTooltipText(sender + ": " + row.LookupText("body", ""))
-    discard btn.ConnectClicked(fn() void capture($app, $sender) {
-        openChat(app, sender)
-    })
-    btn
+    button.SetChild(overlay.AsWidget())
+    button.SetTooltipText(chat.sender + ": " + chat.message)
+    const app = text.Copy(chat.app)
+    const id = chat.id
+    discard button.OnClicked(fn() void capture($app, id) { messagingDockOpen(app, id) })
+    button
 }
 
-extern c fn tgSuffixWidget(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_tg_suffix {
-    const id = glib.TextFromPointer(appId)
-    const all = chatStore(instance)
-    const key = chatKey(all, id)
-    if key == "" return sinty.NullObjectPointer()
-    expire(instance, key, all)
-    const rows = chatStore(instance)
+fn messagingDockSuffix(appId String) Option<sit.WidgetRef> {
+    const key = plugins.PluginAppKey(appId)
+    if messagingDockExpire() { messagingDockChanged(key) }
     const box = sit.NewBox(.Horizontal, 4)
     box.SetValign(.Center)
-    var i = 0
-    var empty = true
-    while i < rows.Len() {
-        const row = rows.At(i)
-        i += 1
-        if row.LookupText("app", "") != key continue
-        box.Append(bubble(row))
-        empty = false
-    }
-    if empty return sinty.NullObjectPointer()
-    gobject.Own(box.Pointer(), false)
+    messagingDock.With(fn(state messagingDockState) void capture(key, box) {
+        state.chats.Each(fn(index i32, chat messagingChat) void capture(key, box) {
+            discard index
+            if chat.app == key { box.Prepend(messagingDockBubble(chat)) }
+        })
+    })
+    if box.GetFirstChild().IsNone() return .None
+    .Some(box.AsWidget())
 }
 
-extern c fn tgIconOverlay(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_tg_overlay {
-    discard instance
-    discard appId
-    // SAFETY: null means no icon overlay widget.
-    unsafe {
-        return null<*void>()
-    }
-}
-
-extern c fn tgExtIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_tg_ext_iface_init {
-    discard data
-    const m extern c fn(*void, *const u8) i32 = tgMatches
-    const io extern c fn(*void, *const u8) *void = tgIconOverride
-    const sw extern c fn(*void, *const u8) *void = tgSuffixWidget
-    const ov extern c fn(*void, *const u8) *void = tgIconOverlay
-    gobject.SetSlot(table, 0, pointerAddress(m))
-    gobject.SetSlot(table, 1, pointerAddress(io))
-    gobject.SetSlot(table, 2, pointerAddress(sw))
-    gobject.SetSlot(table, 3, pointerAddress(ov))
-}
-
-extern c fn tgOnNotifClosed(
-    instance *void,
-    id u32,
-    reason u32,
-    userData *void
-) void as singularity_plugin_tg_on_closed {
-    discard instance
-    discard userData
-    DismissChatNotification(id, reason)
-}
-
-extern c fn tgOnNotifReceived(
-    instance *void,
-    id u32,
-    appName *const u8,
-    summary *const u8,
-    body *const u8,
-    icon *const u8,
-    userData *void
-) void as singularity_plugin_tg_on_received {
-    discard instance
-    discard userData
-    const ext = chatExtension()
-    if isNull(ext) return
-    const app = glib.TextFromPointer(appName)
-    const key = messagingApp(ext, app)
-    if key == "" return
-    const title = glib.TextFromPointer(summary)
-    const sender = if title == "" { text.Copy(app) } else { text.Copy(title) }
-    appendChat(key, id, sender, glib.TextFromPointer(body),
-        glib.TextFromPointer(icon))
-}
-
-extern c fn tgActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_tg_activate {
-    discard instance
-    if isNull(context) return
-    const eInit extern c fn(*void, *void) void = tgExtIfaceInit
-    const ext = plugins.NewInterfaceObject(
-        "MessagingDockExtension",
-        plugins.DockItemExtensionType(),
-        pointerAddress(eInit)
-    )
-    const recvFn extern c fn(
-        *void,
-        u32,
-        *const u8,
-        *const u8,
-        *const u8,
-        *const u8,
-        *void
-    ) void = tgOnNotifReceived
-    const closedFn extern c fn(*void, u32, u32, *void) void = tgOnNotifClosed
-    // SAFETY: single-threaded SIT main loop owns extension and signal ids.
-    unsafe {
-        tgContextAddr = pointerAddress(gobject.Own(context, false))
-        tgExtAddr = pointerAddress(ext)
-        tgNotifHandler = gobject.Connect(
-            context,
-            "notification-received",
-            pointerAddress(recvFn),
-            null<*void>(),
-            0
-        )
-        tgClosedHandler = gobject.Connect(
-            context,
-            "notification-closed",
-            pointerAddress(closedFn),
-            null<*void>(),
-            0
-        )
-        const ctx = plugins.PluginContextFrom(context, false)
-        ctx.AddDockItemExtension(ext)
-    }
-}
-
-extern c fn tgDeactivate(
-    instance *void
-) void as singularity_plugin_tg_deactivate {
-    discard instance
-    // SAFETY: single-threaded SIT main loop disconnects and unrefs handles.
-    unsafe {
-        if tgContextAddr != 0 {
-            const ctxPtr = pointerFromAddress<*void>(tgContextAddr)
-            if tgNotifHandler != 0 {
-                gobject.Disconnect(ctxPtr, tgNotifHandler)
-                tgNotifHandler = 0
-            }
-            if tgClosedHandler != 0 {
-                gobject.Disconnect(ctxPtr, tgClosedHandler)
-                tgClosedHandler = 0
-            }
+fn messagingDockActivate(context plugins.PluginContext) void {
+    const style = plugins.AddPluginStyle(messagingDockCss())
+    const extension = plugins.NewDockItemExtension("telegram-dock", plugins.DockItemActions {
+        Matches = fn(appId String) bool { messagingDockMatches(appId) }
+        IconOverride = fn(appId String) Option<sit.Texture> {
+            discard appId
+            .None
         }
-        if tgExtAddr != 0 {
-            const ePtr = pointerFromAddress<*void>(tgExtAddr)
-            if tgContextAddr != 0 {
-                const ctx = plugins.PluginContextFrom(
-                    pointerFromAddress<*void>(tgContextAddr),
-                    false
-                )
-                ctx.RemoveDockItemExtension(ePtr)
-            }
-            gobject.Unref(ePtr)
-            tgExtAddr = 0
+        SuffixWidget = fn(appId String) Option<sit.WidgetRef> { messagingDockSuffix(appId) }
+        IconOverlay = fn(appId String) Option<sit.WidgetRef> {
+            discard appId
+            .None
         }
-        if tgContextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(tgContextAddr))
-            tgContextAddr = 0
+    })
+    const handler = context.OnEvent(fn(event plugins.PluginEvent) void {
+        match event {
+            NotificationReceived(notification): messagingDockReceived(notification)
+            NotificationClosed(closure): messagingDockClosed(closure)
+            _: {}
         }
+    })
+    messagingDock.Edit(fn(&state messagingDockState) void capture(style, extension, handler) {
+        state.style = .Some(style)
+        state.extension = .Some(extension.Clone())
+        state.handler = handler
+    })
+    context.AddDockItemExtension(extension)
+}
+
+fn messagingDockDeactivate() void {
+    var style Option<sit.CssProvider> = .None
+    var handler = -1
+    const held = messagingDock.Edit(fn(&state messagingDockState) Option<plugins.DockItemExtension> capture(&style, &handler) {
+            style = replace state.style with .None
+            handler = replace state.handler with -1
+            state.chats = col.NewVec<messagingChat>()
+            replace state.extension with .None
+        })
+    const context = plugins.PluginContext {}
+    context.Disconnect(handler)
+    match style {
+        Some(found): plugins.RemovePluginStyle(found)
+        None: {}
     }
+    const extension = held else { return }
+    context.RemoveDockItemExtension(extension)
+    extension.Close()
 }
 
-extern c fn tgSettingsWidget(
-    instance *void
-) *void as singularity_plugin_tg_settings {
-    discard instance
-    // SAFETY: null means no settings widget.
-    unsafe {
-        return null<*void>()
-    }
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-extern c fn tgIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_tg_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = tgActivate
-    const deact extern c fn(*void) void = tgDeactivate
-    const settings extern c fn(*void) *void = tgSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = tgIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "MessagingDockPlugin",
-        pointerAddress(init)
-    )
+extern c fn PluginEntry() String as singularity_telegram_dock_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void { messagingDockActivate(context) }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            messagingDockDeactivate()
+        }
+        SettingsWidget = plugins.NoSettings
+    }).Handle()
 }

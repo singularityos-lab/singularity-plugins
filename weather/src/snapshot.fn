@@ -1,0 +1,89 @@
+package singularity.plugin.weather
+
+import sinty
+import sinty.json as json
+import sit.gio as gio
+import std.json as tree
+import std.text
+
+fn staleSeconds() i64 { 1800 }
+
+fn snapshotPath() String { gio.BuildFilename3(gio.XdgUserCacheDir(), "singularity-weather", "snapshot.json") }
+
+/// The place open in Weather, as its snapshot tells it.
+struct shownPlace {
+    id String
+    name String
+    known bool
+    temperature String
+    condition String
+    icon String
+    ranged bool
+    high String
+    low String
+}
+
+/// What the snapshot says now, and whether it is time for a new one.
+struct snapshotAnswer {
+    place Option<shownPlace>
+    stale bool
+}
+
+fn takeOptional(&object tree.Object, key String) Option<String> {
+    const value = object.Take(key) else { return .None }
+    json.TextOf(value)
+}
+
+fn textOr(value Option<String>, fallback String) String {
+    match value {
+        Some(found): text.Copy(found)
+        None: text.Copy(fallback)
+    }
+}
+
+/// Reads the place selected in Weather, or its first one.
+fn readSelected() snapshotAnswer {
+    const missing = snapshotAnswer { place = .None stale = true }
+    const content = sinty.TryReadTextFile(snapshotPath()) else { return missing }
+    const root = tree.Parse(content) else { return missing }
+    match root {
+        Object(fields): {
+            var object = $fields
+            const listed = json.TakeArray(&object, "places") else { return missing }
+            var places = $listed
+            if places.Len() == 0 return snapshotAnswer { place = .None stale = false }
+            const selected = json.TakeText(&object, "selected", "")
+            var found Option<shownPlace> = .None
+            var fetched i64 = 0
+            while true {
+                const node = places.PopFront() else { break }
+                match node {
+                    Object(members): {
+                        var place = $members
+                        const id = json.TakeText(&place, "id", "")
+                        const chosen = text.Equal(id, selected)
+                        if found.IsNone() || chosen {
+                            fetched = json.TakeInt(&place, "fetched_at", 0)
+                            found = .Some(readPlace(id, &place))
+                        }
+                        if chosen { break }
+                    }
+                    _: {}
+                }
+            }
+            const age = gio.GetRealTime() / 1000000 - fetched
+            snapshotAnswer { place = found stale = age > staleSeconds() }
+        }
+        _: missing
+    }
+}
+
+fn readPlace(id String, &object tree.Object) shownPlace {
+    const temperature = takeOptional(&object, "temperature")
+    const high = takeOptional(&object, "high")
+    shownPlace {
+        id = text.Copy(id) name = json.TakeText(&object, "name", "") known = temperature.IsSome() temperature = textOr(temperature, "")
+        condition = json.TakeText(&object, "condition", "") icon = json.TakeText(&object, "icon", "weather-few-clouds")
+        ranged = high.IsSome() high = textOr(high, "") low = json.TakeText(&object, "low", "")
+    }
+}

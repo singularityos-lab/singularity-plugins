@@ -7,6 +7,5 @@ native_library c
 native_name notification-test
 target linux
 source src
-dependency sinty.plugins ^0.2.0 registry foundation
-dependency sit ^0.1.4 registry foundation
-dependency sit.gobject ^0.1.5 registry foundation
+dependency sinty.shellplugins 0.1.0 path ../../libsinty-own/repo/shellplugins
+dependency sit 1.0.0 path ../../libsinty-own/sit/foundation/sit

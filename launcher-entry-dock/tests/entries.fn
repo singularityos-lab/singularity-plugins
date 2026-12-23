@@ -1,0 +1,90 @@
+package singularity.plugin.launcher_entry_dock
+
+import sinty
+import sinty.collections as col
+import std.text
+import texts
+
+fn forgetAll() void {
+    launcherEntries.Edit(fn(&state launcherEntryState) void {
+        state.entries = col.NewMap<launcherEntry>()
+        state.keys = texts.NewList()
+    })
+}
+
+fn shown(count i64, visible bool) sinty.Variant {
+    var properties = sinty.NewVariantBuilder("a{sv}")
+    properties.AddEntry("count", sinty.VariantInt64(count))
+    properties.AddEntry("count-visible", sinty.VariantBool(visible))
+    properties.End()
+}
+
+fn accept(id String, sender String, properties sinty.Variant) void {
+    const entry = launcherEntryAccept("application://" + id + ".desktop", sender, properties)
+    expect(entry.IsSome())
+}
+
+fn ownedBy(key String) void {
+    launcherEntries.Edit(fn(&state launcherEntryState) void capture(key) {
+        discard state.entries.Edit(key, fn(&entry launcherEntry) void { entry.appOwned = true })
+    })
+}
+
+fn entryAt(key String) launcherEntry {
+    const found = launcherEntryFind(key) else { panic("no entry " + key) }
+    found
+}
+
+fn has(key String) bool { launcherEntryFind(key).IsSome() }
+
+test "an update shows an entry and hides it again" {
+    forgetAll()
+    accept("dev.sinty.Store", ":1.5", shown(3, true))
+    const entry = entryAt("dev.sinty.store")
+    expect(entry.desktopId == "dev.sinty.Store")
+    expect(entry.count == 3)
+    accept("dev.sinty.Store", ":1.5", shown(0, false))
+    expect(!has("dev.sinty.store"))
+}
+
+test "only the entries an app owns go away with it" {
+    forgetAll()
+    accept("dev.sinty.news", ":1.7", shown(4, true))
+    ownedBy("dev.sinty.news")
+    accept("dev.sinty.store", ":1.8", shown(2, true))
+    expect(launcherEntryForget(":1.7"))
+    expect(!has("dev.sinty.news"))
+    expect(!launcherEntryForget(":1.8"))
+    expect(has("dev.sinty.store"))
+}
+
+test "a new sender does not own the entry" {
+    forgetAll()
+    accept("dev.sinty.news", ":1.7", shown(4, true))
+    ownedBy("dev.sinty.news")
+    accept("dev.sinty.news", ":1.9", shown(5, true))
+    expect(!entryAt("dev.sinty.news").appOwned)
+    expect(!launcherEntryForget(":1.7"))
+}
+
+test "entries survive a save" {
+    forgetAll()
+    accept("dev.sinty.Store", ":1.8", shown(2, true))
+    var progress = sinty.NewVariantBuilder("a{sv}")
+    progress.AddEntry("progress", sinty.VariantDouble(0.5))
+    progress.AddEntry("progress-visible", sinty.VariantBool(true))
+    progress.AddEntry("label", sinty.VariantText("disk.iso"))
+    accept("dev.sinty.drivewriter", ":1.9", progress.End())
+    ownedBy("dev.sinty.drivewriter")
+    const saved = launcherEntryData()
+    forgetAll()
+    const senders = launcherEntryLoadData(saved)
+    expect(senders.Len() == 1 && senders.Contains(":1.9"))
+    const store = entryAt("dev.sinty.store")
+    expect(store.count == 2 && store.countVisible && !store.appOwned)
+    expect(store.sender == ":1.8" && store.desktopId == "dev.sinty.Store")
+    const writer = entryAt("dev.sinty.drivewriter")
+    expect(writer.progress == 0.5 && writer.progressVisible && writer.appOwned && writer.label == "disk.iso")
+    discard launcherEntryLoadData("not a key file [")
+    expect(launcherEntries.With(fn(state launcherEntryState) i32 { state.keys.Len() }) == 2)
+}

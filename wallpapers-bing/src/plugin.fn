@@ -1,66 +1,100 @@
 package singularity.plugin.wallpapers_bing
 
 import sinty
-import sinty.i18n as i18n
-import sinty.plugins as plugins
+import sinty.shellplugins as plugins
 import sit
-import sit.gobject as gobject
+import sit.gio as gio
+import std.concurrent
+import std.format
+import wallpaperhelpers as helpers
 
-extern c fn wbActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_wb_activate {
-    if isNull(instance) || isNull(context) return
-    const owner = gobject.ObjectFrom(instance, false)
-    const host = gobject.ObjectFrom(context, false)
-    sinty.RegisterPluginWallpaper(owner, host, bingProvider())
+fn bingWallpaperProvider() sinty.WallpaperProvider {
+    sinty.NewWallpaperProvider(sinty.WallpaperBingProviderId(), gio.Gettext("Bing"), false, false,
+        fn(index String, cancel Option<concurrent.Cancellation>, reply sinty.WallpaperChoicesReply) void {
+            const done = reply.Share()
+            discard index
+            helpers.Run("singularity-wallpaper-bing", ["markets"], cancel, 30, false, fn(answer Result<String, String>) void capture($done) {
+                match answer {
+                    Ok(data): bingWallpaperMarkets(data, done)
+                    Err(message): done.Reject(message)
+                }
+            })
+        },
+        fn(market String, query String, page i32, refresh bool, cancel Option<concurrent.Cancellation>, reply sinty.WallpaperBrowseReply) void {
+            const done = reply.Share()
+            discard query
+            discard page
+            const selector = if market == sinty.WallpaperBingConsolidatedId() { "--consolidated" } else { market + "" }
+            helpers.Run("singularity-wallpaper-bing", ["list", selector], cancel, 60, refresh, fn(answer Result<String, String>) void capture($done) {
+                match answer {
+                    Ok(data): {
+                        const items = sinty.WallpaperBingItems(data) else problem {
+                            done.Reject(problem.Message)
+                            return
+                        }
+                        var result = sinty.NewWallpaperProviderResult()
+                        result.Items = $items
+                        done.Resolve($result)
+                    }
+                    Err(message): done.Reject(message)
+                }
+            })
+        },
+        fn(item sinty.WallpaperItem, cancel Option<concurrent.Cancellation>, reply sinty.WallpaperImportReply) void {
+            const done = reply.Share()
+            discard item
+            discard cancel
+            done.Reject("Bing wallpapers are already installed locally.")
+        })
 }
 
-extern c fn wbDeactivate(
-    instance *void
-) void as singularity_plugin_wb_deactivate {
-    if isNull(instance) return
-    const owner = gobject.ObjectFrom(instance, false)
-    sinty.RemovePluginWallpaper(owner, sinty.WallpaperBingProviderId())
+fn bingWallpaperMarkets(data String, done sinty.WallpaperChoicesReply) void {
+    const list = sinty.WallpaperBingMarkets(data) else problem {
+        done.Reject(problem.Message)
+        return
+    }
+    match sinty.WallpaperBingCombinedView(list) {
+        Some(only): {
+            done.SetDisplayName(gio.Gettext("Bing (Combined, All Markets)"))
+            done.Resolve($only)
+        }
+        None: {
+            done.SetDisplayName(gio.Gettext("Bing"))
+            sit.Warning("", "wallpapers-bing: helper did not advertise the consolidated view (got " + format.I32(list.Len()) + " raw market choices)")
+            done.Resolve($list)
+        }
+    }
 }
 
-extern c fn wbSettingsWidget(
-    instance *void
-) *void as singularity_plugin_wb_settings {
-    discard instance
+@threadlocal
+var kept Option<sinty.WallpaperProvider> = .None
+
+fn startPlugin(context plugins.PluginContext) void {
+    const provider = bingWallpaperProvider()
+    kept.Edit(fn(&held Option<sinty.WallpaperProvider>) void capture(provider) { held = .Some(provider.Clone()) })
+    context.AddWallpaperProvider(provider)
+}
+
+fn stopPlugin(context plugins.PluginContext) void {
+    const provider = kept.Edit(fn(&held Option<sinty.WallpaperProvider>) Option<sinty.WallpaperProvider> { replace held with .None }) else { return }
+    context.RemoveWallpaperProvider(provider)
+}
+
+fn settingsPage() Option<sit.WidgetRef> {
     const box = sit.NewBox(.Vertical, 8)
-    const lbl = sit.NewLabel(
-        i18n.Tr(
-            "Adds Bing's daily wallpaper images to the wallpaper browser. " +
-            "Requires the singularity-wallpaper-bing helper."
-        )
-    )
-    lbl.SetWrap(true)
-    lbl.SetXalign(0.0)
-    box.Append(lbl)
-    gobject.Own(box.Pointer(), false)
+    const label = sit.NewLabel(gio.Gettext("Adds Bing's daily wallpaper images to the wallpaper browser. Requires the singularity-wallpaper-bing helper."))
+    label.SetWrap(true)
+    label.SetXalign(0.0)
+    box.Append(label)
+    .Some(box.AsWidget())
 }
 
-extern c fn wbIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_wb_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = wbActivate
-    const deact extern c fn(*void) void = wbDeactivate
-    const settings extern c fn(*void) *void = wbSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = wbIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "WallpapersBingPlugin",
-        pointerAddress(init)
-    )
+extern c fn PluginEntry() String as singularity_wallpapers_bing_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = startPlugin
+        Deactivate = stopPlugin
+        SettingsWidget = settingsPage
+    }).Handle()
 }

@@ -31,3 +31,4 @@ member singularity.plugin.wallpapers_ocs wallpapers-ocs
 member singularity.plugin.wallpapers_stock wallpapers-stock
 member singularity.plugin.weather weather
 member singularity.plugin.workspaces_indicator workspaces-indicator
+member wallpaperhelpers wallpaperhelpers

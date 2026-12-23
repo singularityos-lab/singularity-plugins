@@ -1,181 +1,89 @@
 package singularity.plugin.places_dock
 
 import sinty
-import sinty.i18n as i18n
-import sinty.plugins as plugins
+import sinty.shellplugins as plugins
+import sit
 import sit.gio as gio
-import sit.glib as glib
-import sit.gobject as gobject
 import std.text
 import texts
 
-fn filesId() String { "dev.sinty.files" }
+@threadlocal
+var kept Option<plugins.DockContextMenuProvider> = .None
 
-fn maxBookmarks() i32 { 8 }
+fn placesDockText(message String) String { gio.Dgettext("singularity-files", message) }
 
-fn tr(message String) String {
-    i18n.TrIn("singularity-files", message)
+fn openInFiles(uri String) void {
+    const problem = sinty.LaunchDesktopAppWithUri("dev.sinty.files", uri)
+    if problem != "" { sit.Warning("places-dock", "cannot open " + uri + ": " + problem) }
 }
 
-fn addPlace(menu plugins.DockMenu, uri String, label String, icon String)
-    void {
+fn placesDockAdd(menu sinty.ContextMenu, uri String, label String, icon String) void {
     const target = text.Copy(uri)
-    menu.AddItem(label, icon, fn() void capture($target) {
-        const problem = sinty.LaunchDesktopAppWithUri(filesId(), target)
-        if problem != "" {
-            glib.Warning("places-dock", "cannot open " + target + ": " +
-                problem)
+    menu.AddItem(label, icon, fn() void capture($target) { openInFiles(target) })
+}
+
+fn placesDockAddFolder(menu sinty.ContextMenu, folder Option<String>, label String, icon String) void {
+    match folder {
+        Some(path): {
+            if path == "" || path == gio.HomeDirectory() || !sinty.IsFolder(path) return
+            placesDockAdd(menu, gio.LocalFileUri(path), label, icon)
         }
-    })
-}
-
-fn pathUri(path String) String {
-    match glib.FilenameToUri(path, "") {
-        Ok(uri): uri
-        Err(_): "file://" + path
+        None: {}
     }
 }
 
-fn addSpecial(
-    menu plugins.DockMenu,
-    kind glib.UserDirectory,
-    label String,
-    icon String
-) void {
-    const path = glib.GetUserSpecialDir(kind)
-    if path == "" || path == glib.GetHomeDir() return
-    if !sinty.FileExists(path) return
-    addPlace(menu, pathUri(path), label, icon)
-}
-
-fn bookmarkLines() texts.List {
-    const config = glib.GetUserConfigDir()
-    const ours = config + "/singularity/bookmarks"
-    var source = text.Copy(ours)
-    if !sinty.FileExists(ours) {
-        source = config + "/gtk-3.0/bookmarks"
-    }
-    texts.Lines(sinty.ReadTextFile(source))
-}
-
-fn addBookmarks(menu plugins.DockMenu) void {
-    const lines = bookmarkLines()
-    var separated = false
+fn placesDockAddBookmarks(menu sinty.ContextMenu) void {
+    const config = gio.XdgUserConfigDir()
+    var source = config + "/singularity/bookmarks"
+    if !sinty.FileExists(source) { source = config + "/gtk-3.0/bookmarks" }
+    const lines = texts.Split(sinty.ReadTextFile(source), 10)
     var shown = 0
     var index = 0
-    while index < lines.Len() && shown < maxBookmarks() {
+    while index < lines.Len() && shown < 8 {
         const line = texts.Trim(lines.At(index))
         index += 1
-        if line == "" continue
+        if !text.StartsWith(line, "file://") continue
         const cut = texts.Cut(line, " ")
-        var uri = text.Copy(line)
-        var name = ""
-        if cut.Found && text.ByteLen(cut.Before) > 0 {
-            uri = text.Copy(cut.Before)
-            name = texts.Trim(cut.After)
-        }
-        if !text.StartsWith(uri, "file://") continue
-        const file = gio.FileNewForUri(uri)
-        if !sinty.IsFolder(file.GetPath()) continue
-        if !separated {
-            menu.AddSeparator()
-            separated = true
-        }
-        var label = name
-        if label == "" {
-            label = file.GetBasename()
-        }
-        if label == "" {
-            label = text.Copy(uri)
-        }
-        addPlace(menu, uri, label, "folder-symbolic")
+        const uri = if cut.Found { cut.Before + "" } else { line + "" }
+        const path = sinty.PathFromUri(uri)
+        if !sinty.IsFolder(path) continue
+        if shown == 0 { menu.AddSeparator() }
+        var label = if cut.Found { texts.Trim(cut.After) } else { "" }
+        if label == "" { label = gio.PathBasename(path) }
+        placesDockAdd(menu, uri, label, "folder-symbolic")
         shown += 1
     }
 }
 
-fn populate(menu plugins.DockMenu, request plugins.DockMenuRequest) bool {
-    var id = texts.Lower(request.AppId)
-    if text.EndsWith(id, ".desktop") {
-        id = texts.Slice(id, 0, text.ByteLen(id) - 8)
-    }
-    if id != filesId() return false
-    if !sinty.DesktopAppInstalled(filesId()) return false
-    addPlace(menu, pathUri(glib.GetHomeDir()), tr("Home"), "user-home-symbolic")
-    addSpecial(menu, .DirectoryDocuments, tr("Documents"),
-        "folder-documents-symbolic")
-    addSpecial(menu, .DirectoryDownload, tr("Downloads"),
-        "folder-download-symbolic")
-    addBookmarks(menu)
-    true
+/// Home, Documents, Downloads and the bookmarks in the dock menu of Files.
+fn placesDockActivate(context plugins.PluginContext) void {
+    const provider = plugins.NewDockContextMenuProvider("places-dock", fn(menu sinty.ContextMenu, request plugins.DockContextMenuRequest) bool {
+        if plugins.PluginAppKey(request.AppId) != "dev.sinty.files" || !sinty.DesktopAppInstalled("dev.sinty.files") return false
+        placesDockAdd(menu, gio.LocalFileUri(gio.HomeDirectory()), placesDockText("Home"), "user-home-symbolic")
+        placesDockAddFolder(menu, gio.GetUserSpecialDir(.Documents), placesDockText("Documents"), "folder-documents-symbolic")
+        placesDockAddFolder(menu, gio.GetUserSpecialDir(.Download), placesDockText("Downloads"), "folder-download-symbolic")
+        placesDockAddBookmarks(menu)
+        true
+    })
+    context.AddDockContextMenuProvider(provider)
+    kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) void capture(provider) { held = .Some(provider.Clone()) })
 }
 
-fn activate(instance *void, context *void) void {
-    i18n.BindDomain("singularity-files", i18n.ProgramLocaleDirectory())
-    sinty.SetObjectReference(instance, "context", context)
-    const provider = plugins.NewDockMenuProvider(
-        fn(menu plugins.DockMenu, request plugins.DockMenuRequest) bool {
-            populate(menu, request)
-        })
-    sinty.SetObjectReference(instance, "provider", provider)
-    gobject.Unref(provider)
-    plugins.PluginContextFrom(context, false).AddDockContextMenuProvider(
-        provider)
+fn placesDockDeactivate() void {
+    const provider = kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) Option<plugins.DockContextMenuProvider> { replace held with .None }) else { return }
+    plugins.PluginContext {}.RemoveDockContextMenuProvider(provider)
+    provider.Close()
 }
 
-fn deactivate(instance *void) void {
-    const context = sinty.ObjectPointer(instance, "context")
-    const provider = sinty.ObjectPointer(instance, "provider")
-    if !isNull(context) && !isNull(provider) {
-        const owner = plugins.PluginContextFrom(context, false)
-        owner.RemoveDockContextMenuProvider(provider)
-    }
-    sinty.ForgetObjectData(instance, "provider")
-    sinty.ForgetObjectData(instance, "context")
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-extern c fn placesActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_places_activate {
-    activate(instance, context)
-}
-
-extern c fn placesDeactivate(
-    instance *void
-) void as singularity_plugin_places_deactivate {
-    deactivate(instance)
-}
-
-extern c fn placesSettingsWidget(
-    instance *void
-) *void as singularity_plugin_places_settings {
-    discard instance
-    // SAFETY: null tells the shell the plugin has no settings page.
-    unsafe {
-        return null<*void>()
-    }
-}
-
-extern c fn placesIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_places_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = placesActivate
-    const deact extern c fn(*void) void = placesDeactivate
-    const settings extern c fn(*void) *void = placesSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = placesIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "PlacesDockPlugin",
-        pointerAddress(init)
-    )
+extern c fn PluginEntry() String as singularity_places_dock_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void { placesDockActivate(context) }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            placesDockDeactivate()
+        }
+        SettingsWidget = plugins.NoSettings
+    }).Handle()
 }

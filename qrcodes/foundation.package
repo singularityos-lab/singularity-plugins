@@ -7,13 +7,9 @@ native_library c
 native_name qrcodes
 target linux
 source src
-dependency sinty ^0.1.35 registry foundation
-dependency sinty.i18n ^0.1.6 registry foundation
-dependency sinty.network ^0.1.2 registry foundation
-dependency sinty.plugins ^0.2.8 registry foundation
-dependency sinty.qr ^0.1.1 registry foundation
-dependency sit ^0.1.8 registry foundation
-dependency sit.display ^0.1.9 registry foundation
-dependency sit.glib ^0.1.15 registry foundation
-dependency sit.gobject ^0.1.10 registry foundation
-dependency sit.pango ^0.1.0 registry foundation
+dependency sinty 0.1.62 path ../../libsinty-own/repo/sinty
+dependency sinty.network 0.1.3 path ../../libsinty-own/repo/network
+dependency sinty.qr 0.1.2 path ../../libsinty-own/repo/qr
+dependency sinty.shellplugins 0.1.0 path ../../libsinty-own/repo/shellplugins
+dependency sit 1.0.0 path ../../libsinty-own/sit/foundation/sit
+dependency sit.gio 1.0.0 path ../../libsinty-own/sit/foundation/gio

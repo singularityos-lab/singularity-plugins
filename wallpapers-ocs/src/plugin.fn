@@ -1,67 +1,121 @@
 package singularity.plugin.wallpapers_ocs
 
 import sinty
-import sinty.i18n as i18n
-import sinty.plugins as plugins
+import sinty.shellplugins as plugins
 import sit
-import sit.gobject as gobject
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+import wallpaperhelpers as helpers
 
-extern c fn woActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_wo_activate {
-    if isNull(instance) || isNull(context) return
-    const owner = gobject.ObjectFrom(instance, false)
-    const host = gobject.ObjectFrom(context, false)
-    sinty.RegisterPluginWallpaper(owner, host, ocsProvider())
+fn ocsWallpaperProvider() sinty.WallpaperProvider {
+    sinty.NewWallpaperProvider("ocs", gio.Gettext("OCS Network"), false, false,
+        fn(index String, cancel Option<concurrent.Cancellation>, reply sinty.WallpaperChoicesReply) void {
+            const done = reply.Share()
+            discard index
+            helpers.Run("singularity-wallpaper-ocs", ["index"], cancel, 90, false, fn(answer Result<String, String>) void capture($done) {
+                match answer {
+                    Ok(data): {
+                        match sinty.WallpaperOcsCategories(data, "ocs") {
+                            Ok(choices): done.Resolve($choices)
+                            Err(problem): done.Reject(problem.Message)
+                        }
+                    }
+                    Err(message): done.Reject(message)
+                }
+            })
+        },
+        fn(category String, query String, page i32, refresh bool, cancel Option<concurrent.Cancellation>, reply sinty.WallpaperBrowseReply) void {
+            const done = reply.Share()
+            discard query
+            discard page
+            const parts = texts.Cut(category, ":")
+            const network = text.Copy(parts.Before)
+            const id = text.Copy(parts.After)
+            if !parts.Found || !sinty.WallpaperOcsProviderId(network) || !sinty.WallpaperOcsNumericId(id) {
+                done.Reject("Invalid aggregate OCS category identity")
+                return
+            }
+            const source = text.Copy(network)
+            const chosen = text.Copy(id)
+            helpers.Run("singularity-wallpaper-ocs", ["browse", network, id, "--pages", "1", "--page-size", "100"], cancel, 60, refresh,
+                fn(answer Result<String, String>) void capture($done, $source, $chosen) {
+                    match answer {
+                        Ok(data): ocsWallpaperResult(data, source, chosen, done)
+                        Err(message): done.Reject(message)
+                    }
+                })
+        },
+        fn(item sinty.WallpaperItem, cancel Option<concurrent.Cancellation>, reply sinty.WallpaperImportReply) void {
+            const done = reply.Share()
+            helpers.Run("singularity-wallpaper-ocs", ["import", text.Copy(item.ProviderId), text.Copy(item.Id)], cancel, 600, false,
+                fn(answer Result<String, String>) void capture($done) { helpers.FinishImport(answer, done) })
+        })
 }
 
-extern c fn woDeactivate(
-    instance *void
-) void as singularity_plugin_wo_deactivate {
-    if isNull(instance) return
-    const owner = gobject.ObjectFrom(instance, false)
-    sinty.RemovePluginWallpaper(owner, "ocs")
+fn ocsWallpaperResult(data String, network String, category String, done sinty.WallpaperBrowseReply) void {
+    const items = sinty.WallpaperOcsItems(data, network, category) else problem {
+        done.Reject(problem.Message)
+        return
+    }
+    var result = sinty.NewWallpaperProviderResult()
+    items.Each(fn(index i32, item sinty.WallpaperItem) void capture(&result) {
+        discard index
+        var owned = item.Clone()
+        owned.OwnerId = "ocs"
+        result.Items.Push($owned)
+    })
+    var document = match sinty.WallpaperOcsDocument(data, true) {
+        Ok(value): $value
+        Err(problem): {
+            done.Reject(problem.Message)
+            return
+        }
+    }
+    match document.Take("failed_networks") {
+        Some(node): {
+            match node {
+                Array(list): { if list.Len() > 0 { result.Warning = "Some OCS networks could not be reached." } }
+                _: {}
+            }
+        }
+        None: {}
+    }
+    result.Stale = helpers.IsStale(&document)
+    if result.Stale { result.Warning = "Using cached OCS results after refresh failure." }
+    done.Resolve($result)
 }
 
-extern c fn woSettingsWidget(
-    instance *void
-) *void as singularity_plugin_wo_settings {
-    discard instance
+@threadlocal
+var kept Option<sinty.WallpaperProvider> = .None
+
+fn startPlugin(context plugins.PluginContext) void {
+    const provider = ocsWallpaperProvider()
+    kept.Edit(fn(&held Option<sinty.WallpaperProvider>) void capture(provider) { held = .Some(provider.Clone()) })
+    context.AddWallpaperProvider(provider)
+}
+
+fn stopPlugin(context plugins.PluginContext) void {
+    const provider = kept.Edit(fn(&held Option<sinty.WallpaperProvider>) Option<sinty.WallpaperProvider> { replace held with .None }) else { return }
+    context.RemoveWallpaperProvider(provider)
+}
+
+fn settingsPage() Option<sit.WidgetRef> {
     const box = sit.NewBox(.Vertical, 8)
-    const lbl = sit.NewLabel(
-        i18n.Tr(
-            "Adds OCS network wallpapers (pling.com, opendesktop.org, " +
-            "kde-look.org) to the wallpaper browser. Requires the " +
-            "singularity-wallpaper-ocs helper."
-        )
-    )
-    lbl.SetWrap(true)
-    lbl.SetXalign(0.0)
-    box.Append(lbl)
-    gobject.Own(box.Pointer(), false)
+    const label = sit.NewLabel(gio.Gettext("Adds OCS network wallpapers (pling.com, opendesktop.org, kde-look.org) to the wallpaper browser. Requires the singularity-wallpaper-ocs helper."))
+    label.SetWrap(true)
+    label.SetXalign(0.0)
+    box.Append(label)
+    .Some(box.AsWidget())
 }
 
-extern c fn woIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_wo_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = woActivate
-    const deact extern c fn(*void) void = woDeactivate
-    const settings extern c fn(*void) *void = woSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = woIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "WallpapersOcsPlugin",
-        pointerAddress(init)
-    )
+extern c fn PluginEntry() String as singularity_wallpapers_ocs_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = startPlugin
+        Deactivate = stopPlugin
+        SettingsWidget = settingsPage
+    }).Handle()
 }

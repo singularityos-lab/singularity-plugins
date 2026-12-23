@@ -1,0 +1,43 @@
+package wallpaperhelpers
+
+import sinty
+import std.concurrent
+import std.json as tree
+import std.text
+import texts
+
+fn wallpaperArguments(helper String, parts [String]) texts.List {
+    var list = texts.NewList()
+    list.Append(text.Copy(helper))
+    var index usize = 0
+    while index < len(parts) {
+        list.Append(text.Copy(parts[index]))
+        index += 1
+    }
+    list
+}
+
+/// Runs a wallpaper helper and answers with what it printed.
+fn Run(helper String, parts [String], cancel Option<concurrent.Cancellation>, limit u32, refresh bool, $done fn(Result<String, String>) void) void {
+    sinty.NewWallpaperHelperProvider(helper).Command(wallpaperArguments(helper, parts), cancel, limit, refresh, .None, $done)
+}
+
+fn FinishImport(answer Result<String, String>, done sinty.WallpaperImportReply) void {
+    match answer {
+        Ok(path): done.Resolve(path)
+        Err(message): done.Reject(message)
+    }
+}
+
+/// Tells whether the helper answered from its cache.
+fn IsStale(&document tree.Object) bool {
+    match document.Take("stale") {
+        Some(node): {
+            match node {
+                Bool(flag): flag
+                _: false
+            }
+        }
+        None: false
+    }
+}

@@ -2,295 +2,124 @@ package singularity.plugin.disk_usage
 
 import reals
 import sinty
-import sinty.numeric
-import sinty.system
-import sinty.plugins as plugins
+import sinty.collections as col
+import sinty.shellplugins as plugins
 import sit
 import sit.gio as gio
-import sit.glib as glib
-import sit.gobject as gobject
+import std.format
 import std.text
-import std.fs
-import texts
 
-export c var duContextAddr usize as singularity_plugin_du_ctx = 0
-export c var duWidgetAddr usize as singularity_plugin_du_widget = 0
-export c var duTimer u32 as singularity_plugin_du_timer = 0
-export c var duCount i32 as singularity_plugin_du_count = 0
-export c var duSize0Addr usize as singularity_plugin_du_s0 = 0
-export c var duSize1Addr usize as singularity_plugin_du_s1 = 0
-export c var duSize2Addr usize as singularity_plugin_du_s2 = 0
-export c var duBar0Addr usize as singularity_plugin_du_b0 = 0
-export c var duBar1Addr usize as singularity_plugin_du_b1 = 0
-export c var duBar2Addr usize as singularity_plugin_du_b2 = 0
+@threadlocal
+var diskUsageBox Option<sit.Box> = .None
 
-fn formatBytes(bytes u64) String {
-    const value = reals.OfUnsigned(bytes)
-    if bytes >= 1073741824 return numeric.Fixed(value / 1073741824.0, 1) + " GB"
-    if bytes >= 1048576 return numeric.Fixed(value / 1048576.0, 1) + " MB"
-    numeric.Fixed(value / 1024.0, 0) + " KB"
+fn diskUsageActivate(context plugins.PluginContext) void {
+    const box = sit.NewBox(.Vertical, 8)
+    box.AddCssClass("disk-usage-widget")
+    box.SetMarginBottom(12)
+    box.Append(plugins.PluginSidebarHeader("drive-harddisk-symbolic", "Disk Usage"))
+    const home = gio.HomeDirectory()
+    const root = freeSpaceDevice("/")
+    var mounts = col.NewVec<String>()
+    mounts.Push("/")
+    if sinty.IsFolder(home) && freeSpaceDevice(home) != root { mounts.Push(text.Copy(home)) }
+    if home != "/home" && sinty.IsFolder("/home") && freeSpaceDevice("/home") != root { mounts.Push("/home") }
+    var rows = col.NewVec<diskUsageRow>()
+    mounts.Each(fn(index i32, mount String) void capture(box, home, &rows) {
+        discard index
+        const row = newDiskUsageRow(mount, home)
+        box.Append(row.root)
+        rows.Push($row)
+    })
+    discard plugins.RepeatForWidget(box, 30, fn() void capture($rows) {
+        rows.Each(fn(index i32, row diskUsageRow) void {
+            discard index
+            row.refresh()
+        })
+    })
+    diskUsageBox.Edit(fn(&held Option<sit.Box>) void capture(box) { held = .Some(box) })
+    context.AddSidebarWidget(box)
 }
 
-// A bind mount has a distinct mount ID but keeps its filesystem device.
-fn mountDevice(lines texts.List, path String) String {
-    const resolved = fs.Canonicalize(path + "/.") else { return "" }
-    var length u64 = 0
-    var device = ""
-    var i = 0
-    while i < lines.Len() {
-        const fields = texts.Fields(lines.At(i))
-        i += 1
-        if fields.Len() < 6 continue
-        const base = system.UnescapeMountPath(fields.At(4))
-        if text.ByteLen(base) < length continue
-        if base != "/" && base != resolved &&
-            !text.StartsWith(resolved, base + "/") { continue }
-        length = text.ByteLen(base)
-        device = text.Copy(fields.At(2))
+fn freeSpaceDevice(path String) String {
+    match gio.Stat(path) {
+        Ok(info): format.U64(info.Dev)
+        Err(_): ""
     }
-    device
 }
 
-fn collectMounts() texts.List {
-    var mounts = texts.NewList()
-    mounts.Append("/")
-    const lines = texts.Lines(system.WholeFile("/proc/self/mountinfo"))
-    const root = mountDevice(lines, "/")
-    for path in [glib.GetHomeDir(), "/home"] {
-        if path == "" || mounts.Contains(path) continue
-        const directory = fs.IsDirectory(path) else { continue }
-        if directory && mountDevice(lines, path) != root {
-            mounts.Append(text.Copy(path))
-        }
-    }
-    mounts
-}
+struct diskUsageRow implements col.Cloner<diskUsageRow> {
+    mount String
+    root sit.Box
+    size sit.Label
+    bar sit.ProgressBar
 
-fn showUsage(
-    lbl sit.Label,
-    bar sit.ProgressBar,
-    usage gio.FilesystemUsage
-) void {
-    var used u64 = 0
-    if usage.Size > usage.Free { used = usage.Size - usage.Free }
-    var fraction = 0.0
-    if usage.Size > 0 {
-        fraction = reals.OfUnsigned(used) / reals.OfUnsigned(usage.Size)
-    }
-    lbl.SetLabel(formatBytes(used) + " / " + formatBytes(usage.Size))
-    bar.SetFraction(fraction)
-}
+    fn Clone(self) diskUsageRow { diskUsageRow { mount = text.Copy(self.mount) root = self.root size = self.size bar = self.bar } }
 
-fn updateRow(mountPath String, sizeAddr usize, barAddr usize) void {
-    if sizeAddr == 0 || barAddr == 0 return
-    // SAFETY: retain the row widgets until the main loop receives the result.
-    unsafe {
-        const lbl = sit.LabelFrom(pointerFromAddress<*void>(sizeAddr), false)
-        const bar = sit.ProgressBarFrom(
-            pointerFromAddress<*void>(barAddr), false)
-        const path = text.Copy(mountPath)
-        discard sinty.RunWithResult<Option<gio.FilesystemUsage>>(
-            fn() Option<gio.FilesystemUsage> capture($path) {
-                gio.ReadFilesystemUsage(path)
-            },
-            fn(result Option<gio.FilesystemUsage>) void capture($lbl, $bar) {
+    fn refresh(self) void {
+        const path = text.Copy(self.mount)
+        const size = self.size
+        const bar = self.bar
+        discard sinty.RunWithResult<Option<gio.FilesystemInfo>>(fn() Option<gio.FilesystemInfo> capture($path) { gio.QueryFilesystemInfo(path) },
+            fn(result Option<gio.FilesystemInfo>) void capture(size, bar) {
                 match result {
-                    Some(usage): showUsage(lbl, bar, usage)
+                    Some(found): {
+                        const used = if found.Size > found.Free { found.Size - found.Free } else { 0 }
+                        size.SetLabel(diskUsageBytes(used) + " / " + diskUsageBytes(found.Size))
+                        bar.SetFraction(if found.Size > 0 { reals.OfUnsigned(used) / reals.OfUnsigned(found.Size) } else { 0.0 })
+                    }
                     None: {}
                 }
             })
     }
 }
 
-fn refreshDiskUsage(mounts texts.List) void {
-    // SAFETY: single-threaded SIT main loop updates owned row widgets.
-    unsafe {
-        if duCount >= 1 && mounts.Len() >= 1 {
-            updateRow(mounts.At(0), duSize0Addr, duBar0Addr)
-        }
-        if duCount >= 2 && mounts.Len() >= 2 {
-            updateRow(mounts.At(1), duSize1Addr, duBar1Addr)
-        }
-        if duCount >= 3 && mounts.Len() >= 3 {
-            updateRow(mounts.At(2), duSize2Addr, duBar2Addr)
-        }
-    }
-}
-
-fn buildMountRow(mountPath String, slot i32) sit.Box {
-    const row = sit.NewBox(.Vertical, 4)
-    const infoRow = sit.NewBox(.Horizontal, 4)
-    var display = mountPath + ""
-    if mountPath == glib.GetHomeDir() {
-        display = "Home"
-    }
-    const nameLbl = sit.NewLabel(display)
-    nameLbl.AddCssClass("caption")
-    nameLbl.SetHalign(.Start)
-    nameLbl.SetHexpand(true)
-    infoRow.Append(nameLbl)
-    const sizeLbl = sit.NewLabel("...")
-    sizeLbl.AddCssClass("caption")
-    sizeLbl.AddCssClass("dim-label")
-    infoRow.Append(sizeLbl)
-    row.Append(infoRow)
+fn newDiskUsageRow(mount String, home String) diskUsageRow {
+    const root = sit.NewBox(.Vertical, 4)
+    const line = sit.NewBox(.Horizontal, 4)
+    const name = plugins.PluginLabel(if text.Equal(mount, home) { "Home" } else { mount + "" }, ["caption"])
+    name.SetHalign(.Start)
+    name.SetHexpand(true)
+    line.Append(name)
+    const size = plugins.PluginLabel("…", ["caption", "dim-label"])
+    line.Append(size)
+    root.Append(line)
     const bar = sit.NewProgressBar()
     bar.AddCssClass("disk-usage-bar")
-    row.Append(bar)
-    const sizeAddr = pointerAddress(gobject.Own(sizeLbl.Pointer(), false))
-    const barAddr = pointerAddress(gobject.Own(bar.Pointer(), false))
-    // SAFETY: single-threaded SIT main loop stores widget references.
-    unsafe {
-        if slot == 0 {
-            duSize0Addr = sizeAddr
-            duBar0Addr = barAddr
-        } else {
-            if slot == 1 {
-                duSize1Addr = sizeAddr
-                duBar1Addr = barAddr
-            } else {
-                duSize2Addr = sizeAddr
-                duBar2Addr = barAddr
-            }
+    root.Append(bar)
+    diskUsageRow { mount = text.Copy(mount) root = root size = size bar = bar }
+}
+
+fn diskUsageBytes(bytes u64) String {
+    const value = reals.OfUnsigned(bytes)
+    if bytes >= 1073741824 return gio.StrdupPrintf("%.1f GB", [gio.PrintfF(value / 1073741824.0)])
+    if bytes >= 1048576 return gio.StrdupPrintf("%.1f MB", [gio.PrintfF(value / 1048576.0)])
+    gio.StrdupPrintf("%.0f KB", [gio.PrintfF(value / 1024.0)])
+}
+
+fn diskUsageDeactivate() void {
+    var shown Option<sit.Box> = .None
+    diskUsageBox.Edit(fn(&held Option<sit.Box>) void capture(&shown) {
+        match held {
+            Some(found): { shown = .Some(found) }
+            None: {}
         }
-    }
-    row
+        held = .None
+    })
+    const box = shown else { return }
+    plugins.PluginContext {}.RemoveSidebarWidget(box)
 }
 
-fn unrefSlot(addr usize) void {
-    if addr == 0 return
-    // SAFETY: address was created via gobject.Own.
-    unsafe {
-        gobject.Unref(pointerFromAddress<*void>(addr))
-    }
-}
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
 
-extern c fn duActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_du_activate {
-    discard instance
-    if isNull(context) return
-    const sidebar = sit.NewBox(.Vertical, 8)
-    sidebar.AddCssClass("disk-usage-widget")
-    sidebar.SetMarginBottom(12)
-    const header = sit.NewBox(.Horizontal, 8)
-    const icon = sit.NewImageFromIconName("drive-harddisk-symbolic")
-    icon.SetPixelSize(16)
-    header.Append(icon)
-    const title = sit.NewLabel("Disk Usage")
-    title.AddCssClass("caption-heading")
-    title.SetHalign(.Start)
-    title.SetHexpand(true)
-    header.Append(title)
-    sidebar.Append(header)
-    const mounts = collectMounts()
-    var count = mounts.Len()
-    if count > 3 {
-        count = 3
-    }
-    var index = 0
-    while index < count {
-        sidebar.Append(buildMountRow(mounts.At(index), index))
-        index += 1
-    }
-    // SAFETY: single-threaded SIT main loop owns plugin handles and timer.
-    unsafe {
-        duCount = count
-        duContextAddr = pointerAddress(gobject.Own(context, false))
-        duWidgetAddr = pointerAddress(gobject.Own(sidebar.Pointer(), false))
-        refreshDiskUsage(mounts)
-        duTimer = glib.TimeoutAddSecondsFull(0,
-            30,
-            fn() bool capture($mounts) {
-                refreshDiskUsage(mounts)
-                true
-            }
-        )
-        const ctx = plugins.PluginContextFrom(context, false)
-        ctx.AddSidebarWidget(pointerFromAddress<*void>(duWidgetAddr))
-    }
-}
-
-extern c fn duDeactivate(
-    instance *void
-) void as singularity_plugin_du_deactivate {
-    discard instance
-    // SAFETY: single-threaded SIT main loop removes timer and widgets.
-    unsafe {
-        if duTimer != 0 {
-            discard glib.SourceRemove(duTimer)
-            duTimer = 0
+extern c fn PluginEntry() String as singularity_disk_usage_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void { diskUsageActivate(context) }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            diskUsageDeactivate()
         }
-        if duWidgetAddr != 0 {
-            const wPtr = pointerFromAddress<*void>(duWidgetAddr)
-            if duContextAddr != 0 {
-                const ctx = plugins.PluginContextFrom(
-                    pointerFromAddress<*void>(duContextAddr),
-                    false
-                )
-                ctx.RemoveSidebarWidget(wPtr)
-            }
-            gobject.Unref(wPtr)
-            duWidgetAddr = 0
+        SettingsWidget = fn() Option<sit.WidgetRef> {
+            .Some(plugins.PluginNote("Shows disk usage for / and home mount points. Updates every 30 seconds."))
         }
-        unrefSlot(duSize0Addr)
-        unrefSlot(duSize1Addr)
-        unrefSlot(duSize2Addr)
-        unrefSlot(duBar0Addr)
-        unrefSlot(duBar1Addr)
-        unrefSlot(duBar2Addr)
-        duSize0Addr = 0
-        duSize1Addr = 0
-        duSize2Addr = 0
-        duBar0Addr = 0
-        duBar1Addr = 0
-        duBar2Addr = 0
-        duCount = 0
-        if duContextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(duContextAddr))
-            duContextAddr = 0
-        }
-    }
-}
-
-extern c fn duSettingsWidget(
-    instance *void
-) *void as singularity_plugin_du_settings {
-    discard instance
-    const lbl = sit.NewLabel(
-        "Shows disk usage for / and home mount points. " +
-        "Updates every 30 seconds."
-    )
-    lbl.SetMarginTop(12)
-    lbl.SetMarginBottom(12)
-    lbl.SetMarginStart(12)
-    lbl.SetMarginEnd(12)
-    lbl.SetWrap(true)
-    lbl.SetHalign(.Start)
-    gobject.Own(lbl.Pointer(), false)
-}
-
-extern c fn duIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_du_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = duActivate
-    const deact extern c fn(*void) void = duDeactivate
-    const settings extern c fn(*void) *void = duSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = duIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "DiskUsagePlugin",
-        pointerAddress(init)
-    )
+    }).Handle()
 }

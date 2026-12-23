@@ -2,350 +2,235 @@ package singularity.plugin.downloads_dock
 
 import reals
 import sinty
-import sinty.numeric
-import sinty.plugins as plugins
+import sinty.collections as col
+import sinty.shellplugins as plugins
 import sit
-import sit.gio
-import sit.glib as glib
-import sit.gobject as gobject
-import std.format
-import std.fs
+import sit.gio as gio
 import std.text
 import texts
-import xdg
 
-export c var dlContextAddr usize as singularity_plugin_dl_ctx = 0
-export c var dlExtAddr usize as singularity_plugin_dl_ext = 0
-export c var dlTimer u32 as singularity_plugin_dl_timer = 0
-
-fn downloadsPath() String {
-    const dir = glib.GetUserSpecialDir(.DirectoryDownload)
-    if dir != "" return $dir
-    xdg.Home() + "/Downloads"
+struct downloadInfo {
+    path String
+    name String
+    kind String
+    size i64
 }
 
-fn kindForApp(appId String) String {
-    const id = texts.Replace(glib.Utf8Strdown(appId, -1), ".desktop", "")
-    const isChromium = text.Contains(id, "chrome") ||
-        text.Contains(id, "chromium") || text.Contains(id, "brave") ||
-        text.Contains(id, "edge") || text.Contains(id, "vivaldi") ||
-        text.Contains(id, "opera") || text.Contains(id, "singularity-browser")
-    if isChromium return "crdownload"
-    const isGecko = text.Contains(id, "firefox") ||
-        text.Contains(id, "librewolf") || text.Contains(id, "waterfox")
-    if isGecko return "part"
+struct downloadsDockState {
+    extension Option<plugins.DockItemExtension>
+    folder String
+    watch Option<sinty.FileWatch>
+    active col.Vec<downloadInfo>
+    timer u32
+}
+
+@threadlocal
+var downloadsDock downloadsDockState = downloadsDockState {
+    extension = .None folder = "" watch = .None active = col.NewVec<downloadInfo>() timer = 0
+}
+
+fn downloadsDockKind(appId String) String {
+    const id = plugins.PluginAppKey(appId)
+    const chromium = ["chrome", "chromium", "brave", "edge", "vivaldi", "opera", "singularity-browser"]
+    var index usize = 0
+    while index < len(chromium) {
+        if text.Contains(id, chromium[index]) return "crdownload"
+        index += 1
+    }
+    const gecko = ["firefox", "librewolf", "waterfox"]
+    index = 0
+    while index < len(gecko) {
+        if text.Contains(id, gecko[index]) return "part"
+        index += 1
+    }
     ""
 }
 
-fn stripDownloadSuffix(name String, kind String) String {
-    if kind == "crdownload" && text.EndsWith(name, ".crdownload") {
-        return texts.Slice(name, 0, text.ByteLen(name) - 11)
-    }
-    if kind == "part" && text.EndsWith(name, ".part") {
-        return texts.Slice(name, 0, text.ByteLen(name) - 5)
-    }
-    name + ""
+fn downloadsDockChanged() void {
+    const extension = downloadsDock.With(fn(state downloadsDockState) Option<plugins.DockItemExtension> {
+            plugins.SameExtension(state.extension)
+        }) else { return }
+    extension.EmitChanged("")
 }
 
-fn formatDownloadSize(size u64) String {
-    if size < 1024 return format.U64(size) + " B"
+fn downloadsDockRescan() void {
+    const folder = downloadsDock.With(fn(state downloadsDockState) String { text.Copy(state.folder) })
+    var found = col.NewVec<downloadInfo>()
+    sinty.FolderNames(folder).Each(fn(index i32, name String) void capture(folder, &found) {
+        discard index
+        var kind = ""
+        if text.EndsWith(name, ".crdownload") { kind = "crdownload" }
+        if text.EndsWith(name, ".part") { kind = "part" }
+        if kind == "" return
+        const path = folder + "/" + name
+        const stamp = sinty.ReadFileStamp(path) else { return }
+        const shown = texts.Slice(name, 0, text.ByteLen(name) - text.ByteLen(kind) - 1)
+        found.Push(downloadInfo { path = path name = shown kind = kind size = stamp.Size })
+    })
+    const busy = found.Len() > 0
+    var pending Option<col.Vec<downloadInfo>> = .Some(found)
+    const timer = downloadsDock.Edit(fn(&state downloadsDockState) u32 capture(&pending) {
+            const list = replace pending with .None else { return state.timer }
+            state.active = list
+            state.timer
+        })
+    if busy && timer == 0 {
+        const started = sit.AddTimeoutSeconds(sit.PriorityDefault(), 1, fn() bool {
+                downloadsDockUpdateSizes()
+                true
+            })
+        downloadsDock.Edit(fn(&state downloadsDockState) void capture(started) { state.timer = started })
+    }
+    if !busy && timer != 0 { downloadsDockStopTimer() }
+    downloadsDockChanged()
+}
+
+fn downloadsDockStopTimer() void {
+    const timer = downloadsDock.Edit(fn(&state downloadsDockState) u32 { replace state.timer with 0 })
+    if timer != 0 { discard sit.RemoveSource(timer) }
+}
+
+fn downloadsDockUpdateSizes() void {
+    const changed = downloadsDock.Edit(fn(&state downloadsDockState) bool {
+            var different = false
+            var index = 0
+            while index < state.active.Len() {
+                discard state.active.Edit(index, fn(&info downloadInfo) void capture(&different) {
+                        const stamp = sinty.ReadFileStamp(info.path) else { return }
+                        if stamp.Size == info.size return
+                        info.size = stamp.Size
+                        different = true
+                    })
+                index += 1
+            }
+            different
+        })
+    if changed { downloadsDockChanged() }
+}
+
+fn downloadsDockSize(size i64) String {
+    if size < 1024 return gio.StrdupPrintf("%d B", [gio.PrintfD(size)])
     const units = ["KB", "MB", "GB", "TB"]
-    var value = reals.OfUnsigned(size) / 1024.0
-    var i usize = 0
-    while value >= 1024.0 && i < 3 {
+    var value = reals.Of(size) / 1024.0
+    var unit usize = 0
+    while value >= 1024.0 && unit < 3 {
         value /= 1024.0
-        i += 1
+        unit += 1
     }
-    numeric.Fixed(value, 1) + " " + units[i]
+    gio.StrdupPrintf("%.1f %s", [gio.PrintfF(value), gio.PrintfS(units[unit])])
 }
 
-fn downloads(ext *void, kind String) texts.List {
-    match sinty.ObjectVariant(ext, kind) {
-        Some(found): found.Strings()
-        None: texts.NewList()
-    }
-}
-
-fn scanDownloads(ext *void) void {
-    var chromium = texts.NewList()
-    var gecko = texts.NewList()
-    var reader = match fs.OpenDir(downloadsPath()) {
-        Ok(found): $found
-        Err(_): { return }
-    }
-    while true {
-        const next = reader.Next() else { break }
-        const name = match next {
-            Some(found): $found
-            None: { break }
-        }
-        if text.EndsWith(name, ".crdownload") {
-            chromium.Append($name)
-            continue
-        }
-        if text.EndsWith(name, ".part") { gecko.Append($name) }
-    }
-    match reader.Close() {
-        Ok(_): {}
-        Err(_): { return }
-    }
-    sinty.SetObjectVariant(ext, "crdownload", sinty.VariantStrings(chromium))
-    sinty.SetObjectVariant(ext, "part", sinty.VariantStrings(gecko))
-    discard updateSizes(ext, chromium)
-    discard updateSizes(ext, gecko)
-    syncPoll(ext, chromium.Len() > 0 || gecko.Len() > 0)
-    plugins.EmitStringSignal(ext, "changed", "")
-}
-
-fn updateSizes(ext *void, items texts.List) bool {
-    var changed = false
-    const base = downloadsPath() + "/"
-    var i = 0
-    while i < items.Len() {
-        const name = items.At(i)
-        i += 1
-        const size = fs.Size(base + name) else { continue }
-        const value = format.U64(size)
-        if value == sinty.ObjectText(ext, name) continue
-        sinty.SetObjectText(ext, name, value)
-        changed = true
-    }
-    changed
-}
-
-fn syncPoll(ext *void, active bool) void {
-    // SAFETY: the plugin stops its source before releasing the extension.
-    unsafe {
-        if dlTimer != 0 && !active {
-            discard glib.SourceRemove(dlTimer)
-            dlTimer = 0
-        }
-        if dlTimer != 0 || !active return
-        dlTimer = glib.TimeoutAddSecondsFull(0, 1, fn() bool capture(ext) {
-            const chrome = updateSizes(ext, downloads(ext, "crdownload"))
-            const gecko = updateSizes(ext, downloads(ext, "part"))
-            if chrome || gecko { plugins.EmitStringSignal(ext, "changed", "") }
-            true
+fn downloadsDockMatches(appId String) bool {
+    const kind = downloadsDockKind(appId)
+    if kind == "" return false
+    downloadsDock.With(fn(state downloadsDockState) bool capture(kind) {
+        var any = false
+        state.active.Each(fn(index i32, info downloadInfo) void capture(kind, &any) {
+            discard index
+            if info.kind == kind { any = true }
         })
-    }
+        any
+    })
 }
 
-fn watchDownloads(ext *void) void {
-    const ok = sinty.WatchPathOn(ext, "downloads", downloadsPath(), true,
-        fn(path String, other String, event sinty.FileEvent) void capture(ext) {
-            discard path
-            discard other
-            discard event
-            scanDownloads(ext)
-        })
-    if !ok { glib.Warning("downloads-dock", "monitor failed") }
-    scanDownloads(ext)
+fn downloadsDockBubble(info downloadInfo, folder String) sit.Button {
+    const button = sit.NewButton()
+    button.SetHasFrame(false)
+    button.AddCssClass("dock-suffix-bubble")
+    const inner = sit.NewBox(.Horizontal, 4)
+    inner.SetValign(.Center)
+    const icon = sit.NewImageFromIconName("folder-download-symbolic")
+    icon.SetPixelSize(16)
+    inner.Append(icon)
+    const size = downloadsDockSize(info.size)
+    const label = sit.NewLabel(size)
+    label.AddCssClass("dock-suffix-label")
+    inner.Append(label)
+    button.SetChild(inner.AsWidget())
+    button.SetTooltipText(info.name + " · " + size)
+    const target = text.Copy(folder)
+    discard button.OnClicked(fn() void capture($target) { discard gio.AppInfoLaunchDefaultForUri(gio.LocalFileUri(target), gio.NewAppLaunchContext()) })
+    button
 }
 
-extern c fn dlMatches(
-    instance *void,
-    appId *const u8
-) i32 as singularity_plugin_dl_matches {
-    const id = glib.TextFromPointer(appId)
-    const kind = kindForApp(id)
-    if kind == "" return 0
-    if downloads(instance, kind).Len() > 0 return 1
-    0
-}
-
-extern c fn dlIconOverride(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_dl_icon {
-    discard instance
-    discard appId
-    // SAFETY: null keeps the default dock icon.
-    unsafe {
-        return null<*void>()
-    }
-}
-
-fn parseUint64(value String) u64 {
-    var total u64 = 0
-    var i u64 = 0
-    const length = text.ByteLen(value)
-    while i < length {
-        const b = texts.ByteAt(value, i)
-        if b < 48 || b > 57 break
-        total = total * 10 + u64.From(b - 48)
-        i += 1
-    }
-    total
-}
-
-extern c fn dlSuffixWidget(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_dl_suffix {
-    const id = glib.TextFromPointer(appId)
-    const kind = kindForApp(id)
-    if kind == "" {
-        // SAFETY: null means no suffix widget for non-browser apps.
-        unsafe {
-            return null<*void>()
-        }
-    }
-    const items = downloads(instance, kind)
+fn downloadsDockSuffix(appId String) Option<sit.WidgetRef> {
+    const kind = downloadsDockKind(appId)
+    if kind == "" return .None
     const box = sit.NewBox(.Horizontal, 4)
     box.SetValign(.Center)
-    const dirUri = gio.FileUri(gio.FileNewForPath(downloadsPath()))
     var count = 0
-    var index = 0
-    while index < items.Len() {
-        const row = items.At(index)
-        index += 1
-        count += 1
-        if count > 3 continue
-        const name = stripDownloadSuffix(row, kind)
-        const size = parseUint64(sinty.ObjectText(instance, row))
-        const sizeText = formatDownloadSize(size)
-        const btn = sit.NewButton()
-        btn.SetHasFrame(false)
-        btn.AddCssClass("dock-suffix-bubble")
-        const inner = sit.NewBox(.Horizontal, 4)
-        inner.SetValign(.Center)
-        const icon = sit.NewImageFromIconName("folder-download-symbolic")
-        icon.SetPixelSize(16)
-        inner.Append(icon)
-        const lbl = sit.NewLabel(sizeText)
-        lbl.AddCssClass("dock-suffix-label")
-        inner.Append(lbl)
-        btn.SetChild(inner)
-        btn.SetTooltipText(name + " · " + sizeText)
-        const uri = dirUri + ""
-        discard btn.ConnectClicked(
-            fn() void capture($uri) {
-                const context = gio.NewAppLaunchContext()
-                match gio.LaunchDefaultForUri(uri, context) {
-                    Ok(_): {}
-                    Err(err): glib.Warning("downloads-dock", err.Message)
-                }
-            }
-        )
-        box.Append(btn)
-    }
-    if items.Len() > 3 {
-        const more = sit.NewLabel("+" + format.I32(items.Len() - 3))
+    downloadsDock.With(fn(state downloadsDockState) void capture(kind, box, &count) {
+        state.active.Each(fn(index i32, info downloadInfo) void capture(kind, box, &count, state) {
+            discard index
+            if info.kind != kind return
+            count += 1
+            if count <= 3 { box.Append(downloadsDockBubble(info, state.folder)) }
+        })
+    })
+    if count > 3 {
+        const more = sit.NewLabel(gio.StrdupPrintf("+%d", [gio.PrintfD(i64.From(count - 3))]))
         more.AddCssClass("dock-suffix-badge")
         box.Append(more)
     }
-    gobject.Own(box.Pointer(), false)
+    .Some(box.AsWidget())
 }
 
-extern c fn dlIconOverlay(
-    instance *void,
-    appId *const u8
-) *void as singularity_plugin_dl_overlay {
-    discard instance
-    discard appId
-    // SAFETY: null means no icon overlay widget.
-    unsafe {
-        return null<*void>()
-    }
-}
-
-extern c fn dlExtIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_dl_ext_iface_init {
-    discard data
-    const m extern c fn(*void, *const u8) i32 = dlMatches
-    const io extern c fn(*void, *const u8) *void = dlIconOverride
-    const sw extern c fn(*void, *const u8) *void = dlSuffixWidget
-    const ov extern c fn(*void, *const u8) *void = dlIconOverlay
-    gobject.SetSlot(table, 0, pointerAddress(m))
-    gobject.SetSlot(table, 1, pointerAddress(io))
-    gobject.SetSlot(table, 2, pointerAddress(sw))
-    gobject.SetSlot(table, 3, pointerAddress(ov))
-}
-
-extern c fn dlActivate(
-    instance *void,
-    context *void
-) void as singularity_plugin_dl_activate {
-    discard instance
-    if isNull(context) return
-    const eInit extern c fn(*void, *void) void = dlExtIfaceInit
-    const ext = plugins.NewInterfaceObject(
-        "DownloadsDockExtension",
-        plugins.DockItemExtensionType(),
-        pointerAddress(eInit)
-    )
-    // SAFETY: single-threaded SIT main loop owns extension and poll timer.
-    unsafe {
-        dlContextAddr = pointerAddress(gobject.Own(context, false))
-        dlExtAddr = pointerAddress(ext)
-        watchDownloads(ext)
-        const ctx = plugins.PluginContextFrom(context, false)
-        ctx.AddDockItemExtension(ext)
-    }
-}
-
-extern c fn dlDeactivate(
-    instance *void
-) void as singularity_plugin_dl_deactivate {
-    discard instance
-    // SAFETY: single-threaded SIT main loop stops timer and unrefs handles.
-    unsafe {
-        if dlTimer != 0 {
-            discard glib.SourceRemove(dlTimer)
-            dlTimer = 0
+fn downloadsDockActivate(context plugins.PluginContext) void {
+    const extension = plugins.NewDockItemExtension("downloads-dock", plugins.DockItemActions {
+        Matches = fn(appId String) bool { downloadsDockMatches(appId) }
+        IconOverride = fn(appId String) Option<sit.Texture> {
+            discard appId
+            .None
         }
-        if dlExtAddr != 0 {
-            const ePtr = pointerFromAddress<*void>(dlExtAddr)
-            sinty.ForgetWatch(ePtr, "downloads")
-            if dlContextAddr != 0 {
-                const ctx = plugins.PluginContextFrom(
-                    pointerFromAddress<*void>(dlContextAddr),
-                    false
-                )
-                ctx.RemoveDockItemExtension(ePtr)
-            }
-            gobject.Unref(ePtr)
-            dlExtAddr = 0
+        SuffixWidget = fn(appId String) Option<sit.WidgetRef> { downloadsDockSuffix(appId) }
+        IconOverlay = fn(appId String) Option<sit.WidgetRef> {
+            discard appId
+            .None
         }
-        if dlContextAddr != 0 {
-            gobject.Unref(pointerFromAddress<*void>(dlContextAddr))
-            dlContextAddr = 0
+    })
+    const folder = gio.GetUserSpecialDir(.Download) else { gio.HomeDirectory() + "/Downloads" }
+    const watch = sinty.WatchPath(folder, true, fn(path String, other String, event sinty.FileEvent) void {
+        discard path
+        discard other
+        discard event
+        downloadsDockRescan()
+    })
+    if watch.IsNone() { sit.Warning("", "downloads-dock: monitor failed") }
+    var pending Option<sinty.FileWatch> = $watch
+    downloadsDock.Edit(fn(&state downloadsDockState) void capture(extension, folder, &pending) {
+        state.extension = .Some(extension.Clone())
+        state.folder = text.Copy(folder)
+        state.watch = replace pending with .None
+    })
+    downloadsDockRescan()
+    context.AddDockItemExtension(extension)
+}
+
+fn downloadsDockDeactivate() void {
+    downloadsDockStopTimer()
+    const watch = downloadsDock.Edit(fn(&state downloadsDockState) Option<sinty.FileWatch> {
+            state.active = col.NewVec<downloadInfo>()
+            replace state.watch with .None
+        })
+    match watch {
+        Some(found): found.Stop()
+        None: {}
+    }
+    const held = downloadsDock.Edit(fn(&state downloadsDockState) Option<plugins.DockItemExtension> { replace state.extension with .None })
+    const extension = held else { return }
+    plugins.PluginContext {}.RemoveDockItemExtension(extension)
+    extension.Close()
+}
+
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
+
+extern c fn PluginEntry() String as singularity_downloads_dock_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void { downloadsDockActivate(context) }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            downloadsDockDeactivate()
         }
-    }
-}
-
-extern c fn dlSettingsWidget(
-    instance *void
-) *void as singularity_plugin_dl_settings {
-    discard instance
-    // SAFETY: null means no settings widget.
-    unsafe {
-        return null<*void>()
-    }
-}
-
-extern c fn dlIfaceInit(
-    table *void,
-    data *void
-) void as singularity_plugin_dl_iface_init {
-    discard data
-    const act extern c fn(*void, *void) void = dlActivate
-    const deact extern c fn(*void) void = dlDeactivate
-    const settings extern c fn(*void) *void = dlSettingsWidget
-    gobject.SetSlot(table, 0, pointerAddress(act))
-    gobject.SetSlot(table, 1, pointerAddress(deact))
-    gobject.SetSlot(table, 2, pointerAddress(settings))
-}
-
-// Registers plugin types with libpeas-2.
-// SAFETY: module must be a live PeasObjectModule pointer.
-extern c fn RegisterTypes(module *void) void as peas_register_types {
-    const init extern c fn(*void, *void) void = dlIfaceInit
-    discard plugins.RegisterPluginExtension(
-        module,
-        "DownloadsDockPlugin",
-        pointerAddress(init)
-    )
+        SettingsWidget = plugins.NoSettings
+    }).Handle()
 }
