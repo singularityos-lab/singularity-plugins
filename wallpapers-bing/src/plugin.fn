@@ -75,8 +75,19 @@ fn startPlugin(context plugins.PluginContext) void {
     context.AddWallpaperProvider(provider)
 }
 
+fn copyWallpaperProvider(held Option<sinty.WallpaperProvider>) Option<sinty.WallpaperProvider> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
 fn stopPlugin(context plugins.PluginContext) void {
-    const provider = kept.Edit(fn(&held Option<sinty.WallpaperProvider>) Option<sinty.WallpaperProvider> { replace held with .None }) else { return }
+    const provider = kept.Edit(fn(&held Option<sinty.WallpaperProvider>) Option<sinty.WallpaperProvider> {
+        const taken = copyWallpaperProvider(held)
+        held = .None
+        taken
+    }) else { return }
     context.RemoveWallpaperProvider(provider)
 }
 

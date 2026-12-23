@@ -141,7 +141,12 @@ fn updateDisplay() void {
     const button = held else { return }
     const answer = readSelected()
     if answer.stale { askSnapshot() }
-    match answer.place {
+    showPlace(answer.place, button, icon, label)
+}
+
+/// Writes the reading on the button, or hides it when no place is known.
+fn showPlace(reading Option<shownPlace>, button sit.Button, icon Option<sit.Image>, label Option<sit.Label>) void {
+    match reading {
         Some(place): {
             if !place.known {
                 keepPlace(place.id, "")

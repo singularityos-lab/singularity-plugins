@@ -56,17 +56,20 @@ fn downloadsDockChanged() void {
 fn downloadsDockRescan() void {
     const folder = downloadsDock.With(fn(state downloadsDockState) String { text.Copy(state.folder) })
     var found = col.NewVec<downloadInfo>()
-    sinty.FolderNames(folder).Each(fn(index i32, name String) void capture(folder, &found) {
-        discard index
+    const names = sinty.FolderNames(folder)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
         var kind = ""
         if text.EndsWith(name, ".crdownload") { kind = "crdownload" }
         if text.EndsWith(name, ".part") { kind = "part" }
-        if kind == "" return
+        if kind == "" { continue }
         const path = folder + "/" + name
-        const stamp = sinty.ReadFileStamp(path) else { return }
+        const stamp = sinty.ReadFileStamp(path) else { continue }
         const shown = texts.Slice(name, 0, text.ByteLen(name) - text.ByteLen(kind) - 1)
         found.Push(downloadInfo { path = path name = shown kind = kind size = stamp.Size })
-    })
+    }
     const busy = found.Len() > 0
     var pending Option<col.Vec<downloadInfo>> = .Some(found)
     const timer = downloadsDock.Edit(fn(&state downloadsDockState) u32 capture(&pending) {

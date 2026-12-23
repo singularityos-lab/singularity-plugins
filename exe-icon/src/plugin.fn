@@ -30,9 +30,31 @@ fn startPlugin(context sinty.FilesPluginContext) void {
     icons.Edit(fn(&held Option<sinty.FileIconProvider>) void capture(provider) { held = .Some(provider.Clone()) })
 }
 
+fn copyFileIconProvider(held Option<sinty.FileIconProvider>) Option<sinty.FileIconProvider> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyFilesPluginContext(held Option<sinty.FilesPluginContext>) Option<sinty.FilesPluginContext> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
 fn stopPlugin() void {
-    const provider = icons.Edit(fn(&held Option<sinty.FileIconProvider>) Option<sinty.FileIconProvider> { replace held with .None }) else { return }
-    const context = kept.Edit(fn(&held Option<sinty.FilesPluginContext>) Option<sinty.FilesPluginContext> { replace held with .None }) else { return }
+    const provider = icons.Edit(fn(&held Option<sinty.FileIconProvider>) Option<sinty.FileIconProvider> {
+        const taken = copyFileIconProvider(held)
+        held = .None
+        taken
+    }) else { return }
+    const context = kept.Edit(fn(&held Option<sinty.FilesPluginContext>) Option<sinty.FilesPluginContext> {
+        const taken = copyFilesPluginContext(held)
+        held = .None
+        taken
+    }) else { return }
     context.RemoveFileIconProvider(provider)
 }
 

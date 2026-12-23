@@ -234,7 +234,7 @@ fn qrShareActivate(context plugins.PluginContext) void {
         }
     })
     tile.SetDetailPage(fn() sit.WidgetRef { qrShareDetail(qrShare.Edit(fn(&state qrShareState) String { replace state.pending with "" })) })
-    const entry = plugins.NewSettingsPageAction("dev.sinty.qrcodes.share-network", SettingsPageActionWifiNetwork(), qrShareText("Share Network"),
+    const entry = plugins.NewSettingsPageAction("dev.sinty.qrcodes.share-network", plugins.SettingsPageActionWifiNetwork(), qrShareText("Share Network"),
         .Some("qrcodes-code-symbolic"))
     discard entry.OnEvent(fn(event plugins.SettingsPageActionEvent) void capture(tile) {
         match event {

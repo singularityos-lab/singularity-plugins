@@ -27,6 +27,12 @@ struct mediaControlsState {
 @threadlocal
 var mediaControls mediaControlsState = mediaControlsState { shown = .None player = "" playing = false names = 0 properties = 0 turn = 0 }
 
+fn playerPrefix() String { "org.mpris.MediaPlayer2." }
+
+fn playerPath() String { "/org/mpris/MediaPlayer2" }
+
+fn playerInterface() String { "org.mpris.MediaPlayer2.Player" }
+
 fn mediaControlsView() Option<mediaControlsView> {
     var found Option<mediaControlsView> = .None
     mediaControls.Edit(fn(&state mediaControlsState) void capture(&found) { found = state.shown })
@@ -82,7 +88,7 @@ fn mediaControlsActivate(context plugins.PluginContext) void {
 }
 
 fn mediaControlsAppeared(name String) void {
-    if !text.StartsWith(name, mprisDockPrefix()) return
+    if !text.StartsWith(name, playerPrefix()) return
     const busy = mediaControls.With(fn(state mediaControlsState) bool { state.player != "" && state.playing })
     if !busy { mediaControlsSwitch(name) }
 }
@@ -99,7 +105,7 @@ fn mediaControlsFind() void {
                     while index < names.Len() {
                         const name = names.At(index)
                         index += 1
-                        if !text.StartsWith(name, mprisDockPrefix()) { continue }
+                        if !text.StartsWith(name, playerPrefix()) { continue }
                         any = true
                         mediaControlsAppeared(name)
                     }
@@ -122,7 +128,7 @@ fn mediaControlsSwitch(name String) void {
         })
     if old != 0 { bus.Unsubscribe(old) }
     if name == "" return
-    const properties = bus.Subscribe(name, "org.freedesktop.DBus.Properties", "PropertiesChanged", mprisDockPath(), "",
+    const properties = bus.Subscribe(name, "org.freedesktop.DBus.Properties", "PropertiesChanged", playerPath(), "",
         fn(sender String, parameters sinty.Variant) void {
             discard sender
             discard parameters
@@ -139,8 +145,8 @@ fn mediaControlsRead() void {
     if player == "" return
     const bus = sinty.SessionBus() else { return }
     const turn = mediaControlsTurn()
-    bus.Call(player, mprisDockPath(), "org.freedesktop.DBus.Properties", "GetAll",
-        sinty.VariantTuple1(sinty.VariantText(mprisDockPlayer())), -1,
+    bus.Call(player, playerPath(), "org.freedesktop.DBus.Properties", "GetAll",
+        sinty.VariantTuple1(sinty.VariantText(playerInterface())), -1,
         fn(reply Option<sinty.Variant>, problem String) void capture(turn) {
             discard problem
             if mediaControlsTurn() != turn return
@@ -199,7 +205,7 @@ fn mediaControlsCall(method String) void {
     const player = mediaControlsPlayer()
     if player == "" return
     const bus = sinty.SessionBus() else { return }
-    bus.Call(player, mprisDockPath(), mprisDockPlayer(), method, sinty.VariantTuple0(), -1,
+    bus.Call(player, playerPath(), playerInterface(), method, sinty.VariantTuple0(), -1,
         fn(reply Option<sinty.Variant>, problem String) void {
             discard reply
             discard problem

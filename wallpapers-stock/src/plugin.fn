@@ -90,7 +90,9 @@ fn startPlugin(context plugins.PluginContext) void {
 
 fn stopPlugin(context plugins.PluginContext) void {
     const held = kept.Edit(fn(&held col.Vec<sinty.WallpaperProvider>) col.Vec<sinty.WallpaperProvider> {
-            replace held with col.NewVec<sinty.WallpaperProvider>()
+            const before = col.CloneVec(held)
+            held = col.NewVec<sinty.WallpaperProvider>()
+            before
         })
     held.Each(fn(index i32, provider sinty.WallpaperProvider) void capture(context) {
         discard index

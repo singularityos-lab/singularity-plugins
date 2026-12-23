@@ -20,10 +20,8 @@ struct clipEntry implements col.Cloner<clipEntry> {
     fn Clone(self) clipEntry { clipEntry { text = copyText(self.text) image = self.image } }
 
     fn holds(self, value String) bool {
-        match self.text {
-            Some(held): text.Equal(held, value)
-            None: false
-        }
+        const held = copyText(self.text) else { return false }
+        text.Equal(held, value)
     }
 }
 
@@ -134,7 +132,7 @@ fn addEntry(entry clipEntry) void {
     const value = copyText(entry.text)
     var latest = false
     history.Edit(fn(&state historyState) void capture(entry, value, &latest) {
-        match value {
+        match copyText(value) {
             Some(copied): {
                 var known = -1
                 state.entries.Each(fn(index i32, held clipEntry) void capture(copied, &known) { if known < 0 && held.holds(copied) { known = index } })
@@ -191,7 +189,7 @@ fn entryButton(entry clipEntry) sit.Button {
         }
         None: {}
     }
-    match entry.text {
+    match copyText(entry.text) {
         Some(value): {
             const label = sit.NewLabel(previewOf(value))
             label.SetHalign(.Start)
@@ -212,7 +210,7 @@ fn copyAgain(entry clipEntry) void {
         Some(image): clipboard.SetTexture(image)
         None: {}
     }
-    match entry.text {
+    match copyText(entry.text) {
         Some(value): clipboard.SetText(value)
         None: {}
     }

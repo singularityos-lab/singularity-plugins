@@ -60,8 +60,19 @@ fn recentDocumentsActivate(context plugins.PluginContext) void {
     kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) void capture(provider) { held = .Some(provider.Clone()) })
 }
 
+fn copyDockContextMenuProvider(held Option<plugins.DockContextMenuProvider>) Option<plugins.DockContextMenuProvider> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
 fn recentDocumentsDeactivate() void {
-    const provider = kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) Option<plugins.DockContextMenuProvider> { replace held with .None }) else { return }
+    const provider = kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) Option<plugins.DockContextMenuProvider> {
+        const taken = copyDockContextMenuProvider(held)
+        held = .None
+        taken
+    }) else { return }
     plugins.PluginContextDefault().RemoveDockContextMenuProvider(provider)
     provider.Close()
 }
