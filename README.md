@@ -4,14 +4,15 @@
 > Report bugs and request features in the
 > [Singularity Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
 
-libpeas plugins for the Singularity Desktop shell (tray icons, clipboard
+Plugins for the Singularity Desktop shell (tray icons, clipboard
 history, media controls, weather, workspaces indicator, docks and more).
 
-Each shell plugin is a Foundation workspace member. Build a module from
-the repository root with
-`foundationc build-library caffeine --kind shared -o build/caffeine`. Install the shared library and the matching `.plugin`
-file under `lib/singularity/plugins/<name>/`. The two media plugins share
-the artwork loader in `playerart/`.
+Each shell plugin is a Foundation workspace member written against
+`sinty.shellplugins`. Build a module from the repository root with
+`foundationc build-library caffeine --kind shared -o build/caffeine`. Install
+the shared library and the matching `.plugin` file under
+`lib/singularity/plugins/<name>/`. The two media plugins share the artwork
+loader in `playerart/`, the wallpaper plugins share `wallpaperhelpers/`.
 
 The previous Meson project and its Vala tests are in `legacy/`.
 
@@ -85,8 +86,9 @@ X-Singularity-Host=dev.sinty.edit
 
 ## Requirements
 
-- GTK4, libgee-0.8, libpeas-2
-- [libsingularity](https://github.com/singularityos-lab/libsingularity)
+- [Foundation](https://github.com/mirkobrombin/foundation) compiler
+- [SIT](https://github.com/singularityos-lab/sit)
+- [libsinty](https://github.com/singularityos-lab/libsinty)
 
 ## License
 
