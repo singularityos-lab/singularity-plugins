@@ -334,7 +334,7 @@ fn mprisDockDeactivate() void {
         None: {}
     }
     const extension = held else { return }
-    plugins.PluginContext {}.RemoveDockItemExtension(extension)
+    plugins.PluginContextDefault().RemoveDockItemExtension(extension)
     extension.Close()
 }
 

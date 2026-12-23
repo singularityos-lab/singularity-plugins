@@ -218,7 +218,7 @@ fn downloadsDockDeactivate() void {
     }
     const held = downloadsDock.Edit(fn(&state downloadsDockState) Option<plugins.DockItemExtension> { replace state.extension with .None })
     const extension = held else { return }
-    plugins.PluginContext {}.RemoveDockItemExtension(extension)
+    plugins.PluginContextDefault().RemoveDockItemExtension(extension)
     extension.Close()
 }
 

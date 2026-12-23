@@ -106,7 +106,7 @@ fn diskUsageDeactivate() void {
         held = .None
     })
     const box = shown else { return }
-    plugins.PluginContext {}.RemoveSidebarWidget(box)
+    plugins.PluginContextDefault().RemoveSidebarWidget(box)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

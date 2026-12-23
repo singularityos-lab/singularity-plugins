@@ -589,7 +589,7 @@ fn trayIconsDeactivate() void {
     if owned != 0 { sinty.UnownBusName(owned) }
     tray.Edit(fn(&state trayState) void { state.container = .None })
     match container {
-        Some(found): plugins.PluginContext {}.RemovePanelWidget(found)
+        Some(found): { plugins.PluginContextDefault().RemovePanelWidget(found) }
         None: {}
     }
 }

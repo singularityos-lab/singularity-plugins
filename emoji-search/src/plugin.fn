@@ -90,7 +90,7 @@ fn emojiSearchDeactivate() void {
             taken
         })
     const provider = held else { return }
-    plugins.PluginContext {}.RemoveSearchProvider(provider)
+    plugins.PluginContextDefault().RemoveSearchProvider(provider)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

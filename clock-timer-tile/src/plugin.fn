@@ -280,7 +280,7 @@ fn clockTimerActivate(context plugins.PluginContext) void {
     const tile = plugins.NewQuickTile("dev.sinty.clock.timer", clockTimerText("Timer"), "alarm-symbolic")
     tile.SetToggleable(false)
     tile.SetDetailTitle(clockTimerText("Timer"))
-    discard tile.OnEvent(fn(event QuickTileEvent) void {
+    discard tile.OnEvent(fn(event plugins.QuickTileEvent) void {
         match event {
             Clicked: {
                 if clockTimerStatus() == "idle" {
@@ -361,8 +361,8 @@ fn clockTimerDeactivate() void {
         Some(found): plugins.RemovePluginStyle(found)
         None: {}
     }
-    plugins.PluginContext {}.RemoveQuickTile(shown.tile)
-    plugins.PluginContext {}.RemovePanelWidget(shown.indicator)
+    plugins.PluginContextDefault().RemoveQuickTile(shown.tile)
+    plugins.PluginContextDefault().RemovePanelWidget(shown.indicator)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

@@ -170,7 +170,7 @@ fn tailscaleDeactivate() void {
         state.provider = .None
     })
     if timer != 0 { discard sit.RemoveSource(timer) }
-    plugins.PluginContext {}.RemoveVpnProvider("tailscale")
+    plugins.PluginContextDefault().RemoveVpnProvider("tailscale")
 }
 
 fn tailscaleSettings() sit.WidgetRef {

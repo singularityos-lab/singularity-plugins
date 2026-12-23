@@ -62,7 +62,7 @@ fn recentDocumentsActivate(context plugins.PluginContext) void {
 
 fn recentDocumentsDeactivate() void {
     const provider = kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) Option<plugins.DockContextMenuProvider> { replace held with .None }) else { return }
-    plugins.PluginContext {}.RemoveDockContextMenuProvider(provider)
+    plugins.PluginContextDefault().RemoveDockContextMenuProvider(provider)
     provider.Close()
 }
 

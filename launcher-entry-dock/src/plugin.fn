@@ -446,7 +446,7 @@ fn launcherEntryDockDeactivate() void {
         state.keys = texts.NewList()
     })
     const extension = held else { return }
-    plugins.PluginContext {}.RemoveDockItemExtension(extension)
+    plugins.PluginContextDefault().RemoveDockItemExtension(extension)
     extension.Close()
 }
 

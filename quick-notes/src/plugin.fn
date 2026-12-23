@@ -136,7 +136,7 @@ fn quickNotesDeactivate() void {
     })
     const held = box else { return }
     sinty.DefaultNoteStore().DisconnectChanged(listener)
-    plugins.PluginContext {}.RemoveSidebarWidget(held)
+    plugins.PluginContextDefault().RemoveSidebarWidget(held)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

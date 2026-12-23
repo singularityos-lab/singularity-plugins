@@ -119,7 +119,7 @@ fn exampleDockDeactivate() void {
         entry.window.Destroy()
     })
     match provider {
-        Some(found): plugins.PluginContext {}.RemoveShellSurfaceProvider(found)
+        Some(found): { plugins.PluginContextDefault().RemoveShellSurfaceProvider(found) }
         None: {}
     }
     match style {

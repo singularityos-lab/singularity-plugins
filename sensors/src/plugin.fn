@@ -369,7 +369,7 @@ fn sensorsDeactivate() void {
         Some(found): plugins.RemovePluginStyle(found)
         None: {}
     }
-    plugins.PluginContext {}.RemovePanelWidget(shown.panel)
+    plugins.PluginContextDefault().RemovePanelWidget(shown.panel)
 }
 
 fn sensorsTargetPreferred() f64 {

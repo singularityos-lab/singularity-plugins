@@ -83,7 +83,7 @@ fn caffeineDeactivate() void {
     var shown Option<sit.Button> = .None
     caffeine.Edit(fn(&state caffeineState) void capture(&shown) { shown = replace state.button with .None })
     const button = shown else { return }
-    plugins.PluginContext {}.RemovePanelWidget(button)
+    plugins.PluginContextDefault().RemovePanelWidget(button)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

@@ -232,7 +232,7 @@ fn mediaControlsDeactivate() void {
         Some(bus): bus.Unsubscribe(names)
         None: {}
     }
-    plugins.PluginContext {}.RemovePanelWidget(shown.box)
+    plugins.PluginContextDefault().RemovePanelWidget(shown.box)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

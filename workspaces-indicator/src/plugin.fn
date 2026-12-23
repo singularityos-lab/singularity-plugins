@@ -32,7 +32,7 @@ fn workspaceDotsActivate(context plugins.PluginContext) void {
 
 fn workspaceDotsRebuild(box sit.Box) void {
     sinty.ClearBox(box)
-    plugins.PluginContext {}.Workspaces().Each(fn(index i32, workspace plugins.WorkspaceDescriptor) void capture(box) {
+    plugins.PluginContextDefault().Workspaces().Each(fn(index i32, workspace plugins.WorkspaceDescriptor) void capture(box) {
         discard index
         const button = sit.NewButton()
         button.AddCssClass("flat")
@@ -42,7 +42,7 @@ fn workspaceDotsRebuild(box sit.Box) void {
         if workspace.Active { dot.AddCssClass("workspace-dot-active") }
         button.SetChild(dot)
         const target = workspace.Index
-        discard button.OnClicked(fn() void capture(target) { plugins.PluginContext {}.SwitchWorkspace(target) })
+        discard button.OnClicked(fn() void capture(target) { plugins.PluginContextDefault().SwitchWorkspace(target) })
         box.Append(button)
     })
 }
@@ -55,7 +55,7 @@ fn workspaceDotsDeactivate() void {
         listener = replace state.listener with 0
     })
     const held = box else { return }
-    const context = plugins.PluginContext {}
+    const context = plugins.PluginContextDefault()
     context.Disconnect(listener)
     context.RemovePanelWidget(held)
 }

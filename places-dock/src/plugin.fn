@@ -71,7 +71,7 @@ fn placesDockActivate(context plugins.PluginContext) void {
 
 fn placesDockDeactivate() void {
     const provider = kept.Edit(fn(&held Option<plugins.DockContextMenuProvider>) Option<plugins.DockContextMenuProvider> { replace held with .None }) else { return }
-    plugins.PluginContext {}.RemoveDockContextMenuProvider(provider)
+    plugins.PluginContextDefault().RemoveDockContextMenuProvider(provider)
     provider.Close()
 }
 

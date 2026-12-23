@@ -223,7 +223,7 @@ fn qrShareActivate(context plugins.PluginContext) void {
     tile.SetSubtitle(qrShareText("As a QR code"))
     tile.SetToggleable(false)
     tile.SetDetailTitle(qrShareText("Share Wi-Fi"))
-    discard tile.OnEvent(fn(event QuickTileEvent) void {
+    discard tile.OnEvent(fn(event plugins.QuickTileEvent) void {
         match event {
             Clicked: {
                 if !sinty.DesktopAppInstalled("dev.sinty.qrcodes") return
@@ -236,7 +236,7 @@ fn qrShareActivate(context plugins.PluginContext) void {
     tile.SetDetailPage(fn() sit.WidgetRef { qrShareDetail(qrShare.Edit(fn(&state qrShareState) String { replace state.pending with "" })) })
     const entry = plugins.NewSettingsPageAction("dev.sinty.qrcodes.share-network", SettingsPageActionWifiNetwork(), qrShareText("Share Network"),
         .Some("qrcodes-code-symbolic"))
-    discard entry.OnEvent(fn(event SettingsPageActionEvent) void capture(tile) {
+    discard entry.OnEvent(fn(event plugins.SettingsPageActionEvent) void capture(tile) {
         match event {
             ActivatedFor(ssid): {
                 qrShare.Edit(fn(&state qrShareState) void capture(ssid) { state.pending = text.Copy(ssid) })
@@ -263,11 +263,11 @@ fn qrShareDeactivate() void {
         state.turn += 1
     })
     match tile {
-        Some(found): plugins.PluginContext {}.RemoveQuickTile(found)
+        Some(found): { plugins.PluginContextDefault().RemoveQuickTile(found) }
         None: {}
     }
     match entry {
-        Some(found): plugins.PluginContext {}.RemoveSettingsPageAction(found)
+        Some(found): { plugins.PluginContextDefault().RemoveSettingsPageAction(found) }
         None: {}
     }
 }

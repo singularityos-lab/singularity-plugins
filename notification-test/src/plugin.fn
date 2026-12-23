@@ -7,7 +7,7 @@ fn notificationTestSettings() sit.WidgetRef {
     const box = sit.NewBox(.Vertical, 10)
     box.Append(sit.NewLabel("Notification Test Plugin"))
     const button = sit.NewButtonWithLabel("Send Test Notification")
-    discard button.OnClicked(fn() void { plugins.PluginContext {}.Notify("Manual Trigger", "Button clicked!") })
+    discard button.OnClicked(fn() void { plugins.PluginContextDefault().Notify("Manual Trigger", "Button clicked!") })
     box.Append(button)
     box.AsWidget()
 }

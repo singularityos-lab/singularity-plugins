@@ -96,7 +96,7 @@ fn tick() bool {
             state.left = if before { state.work * 60 } else { state.rest * 60 }
             before
         })
-    plugins.PluginContext {}.Notify("Pomodoro",
+    plugins.PluginContextDefault().Notify("Pomodoro",
         if rested { "Break over! Ready for next work session?" } else { "Work session complete! Time for a break." })
     showToggle("media-playback-start-symbolic", "Start Pomodoro")
     updateTime()

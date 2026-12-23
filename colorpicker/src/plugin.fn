@@ -184,10 +184,10 @@ fn colorPickerPick() void {
         match pick.Outcome {
             Picked: {
                 colorPickerCopy(pick.Color)
-                plugins.PluginContext {}.Notify(colorPickerText("Color Copied"), colorPickerFormat(pick.Color))
+                plugins.PluginContextDefault().Notify(colorPickerText("Color Copied"), colorPickerFormat(pick.Color))
             }
             Cancelled: {}
-            _: plugins.PluginContext {}.Notify(colorPickerText("Can't Pick a Color"), colorPickerFailure(pick))
+            _: { plugins.PluginContextDefault().Notify(colorPickerText("Can't Pick a Color"), colorPickerFailure(pick)) }
         }
     })
 }
@@ -247,7 +247,8 @@ fn colorPickerFill(recent colorPickerRecent) void {
 
 fn colorPickerPage(rows i32, page bool) sit.WidgetRef {
     const box = sit.NewBox(.Vertical, 6)
-    widgetExpand(box)
+    box.SetHexpand(true)
+    box.SetVexpand(true)
     if page {
         box.SetMarginStart(12)
         box.SetMarginEnd(12)
@@ -321,7 +322,7 @@ fn colorPickerUpdateButton() void {
         Some(button): {
             if wanted return
             colorPicker.Edit(fn(&state colorPickerState) void { state.button = .None })
-            plugins.PluginContext {}.RemovePanelWidget(button)
+            plugins.PluginContextDefault().RemovePanelWidget(button)
             return
         }
         None: {}
@@ -330,7 +331,7 @@ fn colorPickerUpdateButton() void {
     const button = plugins.PluginPanelButton("color-select-symbolic", colorPickerText("Pick a Color"))
     discard button.OnClicked(fn() void { colorPickerPick() })
     colorPicker.Edit(fn(&state colorPickerState) void capture(button) { state.button = .Some(button) })
-    plugins.PluginContext {}.AddPanelWidget(button, .End)
+    plugins.PluginContextDefault().AddPanelWidget(button, .End)
 }
 
 fn colorPickerExport() void {
@@ -369,7 +370,7 @@ fn colorPickerActivate(context plugins.PluginContext) void {
     const tile = plugins.NewQuickTile("dev.sinty.colorpicker.pick", colorPickerText("Pick a Color"), "color-select-symbolic")
     tile.SetToggleable(false)
     tile.SetDetailTitle(colorPickerText("Recent Colors"))
-    discard tile.OnEvent(fn(event QuickTileEvent) void {
+    discard tile.OnEvent(fn(event plugins.QuickTileEvent) void {
         match event {
             Clicked: colorPickerPick()
             _: {}
@@ -417,15 +418,15 @@ fn colorPickerDeactivate() void {
         state.picking = false
     })
     match tile {
-        Some(found): plugins.PluginContext {}.RemoveQuickTile(found)
+        Some(found): { plugins.PluginContextDefault().RemoveQuickTile(found) }
         None: {}
     }
     match provider {
-        Some(found): plugins.PluginContext {}.RemoveOverviewWidget(found)
+        Some(found): { plugins.PluginContextDefault().RemoveOverviewWidget(found) }
         None: {}
     }
     match button {
-        Some(found): plugins.PluginContext {}.RemovePanelWidget(found)
+        Some(found): { plugins.PluginContextDefault().RemovePanelWidget(found) }
         None: {}
     }
     match watch {

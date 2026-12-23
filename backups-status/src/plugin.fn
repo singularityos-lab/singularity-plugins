@@ -335,7 +335,7 @@ fn backupsStatusActivate(context plugins.PluginContext) void {
     const tile = plugins.NewQuickTile("dev.sinty.backups.status", backupsStatusText("Backups"), "document-open-recent-symbolic")
     tile.SetToggleable(false)
     tile.SetDetailTitle(backupsStatusText("Backups"))
-    discard tile.OnEvent(fn(event QuickTileEvent) void {
+    discard tile.OnEvent(fn(event plugins.QuickTileEvent) void {
         match event {
             Clicked: backupsStatusStart(false)
             _: {}
@@ -400,8 +400,8 @@ fn backupsStatusDeactivate() void {
         }
         None: {}
     }
-    plugins.PluginContext {}.RemoveQuickTile(shown.tile)
-    plugins.PluginContext {}.RemovePanelWidget(shown.indicator)
+    plugins.PluginContextDefault().RemoveQuickTile(shown.tile)
+    plugins.PluginContextDefault().RemovePanelWidget(shown.indicator)
 }
 
 extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }

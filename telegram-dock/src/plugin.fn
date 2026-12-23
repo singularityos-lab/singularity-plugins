@@ -222,7 +222,7 @@ fn messagingDockOpen(app String, id u64) void {
     match taken {
         Some(chat): chat.notifications.Each(fn(index i32, notification u32) void {
             discard index
-            plugins.PluginContext {}.DismissNotification(notification)
+            plugins.PluginContextDefault().DismissNotification(notification)
         })
         None: {}
     }
@@ -337,7 +337,7 @@ fn messagingDockDeactivate() void {
             state.chats = col.NewVec<messagingChat>()
             replace state.extension with .None
         })
-    const context = plugins.PluginContext {}
+    const context = plugins.PluginContextDefault()
     context.Disconnect(handler)
     match style {
         Some(found): plugins.RemovePluginStyle(found)
