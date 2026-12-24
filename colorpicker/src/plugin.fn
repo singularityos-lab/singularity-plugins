@@ -127,7 +127,7 @@ fn colorPickerAdd(color sinty.Color) void {
         index += 1
     }
     writer.EndArray()
-    discard sinty.MakePrivateFolder(colorPickerFolder())
+    discard gio.MkdirWithParents(colorPickerFolder(), 448)
     if !sinty.WriteTextFile(colorPickerFile(), writer.Text()) { sit.Warning("", "colorpicker plugin: cannot write " + colorPickerFile()) }
     colorPickerKeep(texts.Join(next, " "))
 }
@@ -366,7 +366,7 @@ fn colorPickerActivate(context plugins.PluginContext) void {
         None: {}
     }
     const history = colorPickerLoad()
-    discard sinty.MakePrivateFolder(colorPickerFolder())
+    discard gio.MkdirWithParents(colorPickerFolder(), 448)
     const tile = plugins.NewQuickTile("dev.sinty.colorpicker.pick", colorPickerText("Pick a Color"), "color-select-symbolic")
     tile.SetToggleable(false)
     tile.SetDetailTitle(colorPickerText("Recent Colors"))

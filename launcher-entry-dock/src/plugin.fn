@@ -298,7 +298,7 @@ fn launcherEntrySave() void {
         discard gio.Remove(path)
         return
     }
-    discard sinty.MakeFolder(gio.PathDirname(path))
+    discard gio.MkdirWithParents(gio.PathDirname(path), 448)
     if !sinty.WriteTextFile(path, data) { sit.Warning("", "launcher-entry-dock: cannot save " + path) }
 }
 
