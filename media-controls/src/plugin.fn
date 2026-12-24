@@ -189,8 +189,12 @@ fn mediaControlsShow(shown mediaControlsView, properties sinty.Variant) void {
 
 fn mediaControlsPicture(cover sit.Image, picture Option<sit.Texture>) void {
     match picture {
-        Some(found): cover.SetFromPaintable(found)
+        Some(found): {
+            if cover.IsAlive() { cover.SetFromPaintable(found) }
+            sit.ReleasePaintable(found)
+        }
         None: {
+            if !cover.IsAlive() return
             cover.SetFromIconName("audio-x-generic-symbolic")
             cover.SetPixelSize(20)
         }
@@ -198,7 +202,7 @@ fn mediaControlsPicture(cover sit.Image, picture Option<sit.Texture>) void {
 }
 
 fn mediaControlsCover(cover sit.Image, url String) void {
-    playerart.Load(url, 40, 5, fn(picture Option<sit.Texture>) void capture(cover) { if cover.IsAlive() { mediaControlsPicture(cover, picture) } })
+    playerart.Load(url, 40, 5, fn(picture Option<sit.Texture>) void capture(cover) { mediaControlsPicture(cover, picture) })
 }
 
 fn mediaControlsCall(method String) void {

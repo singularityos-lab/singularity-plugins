@@ -228,7 +228,10 @@ fn trayRelease(item trayItem) void {
         None: {}
     }
     match tray.With(fn(state trayState) Option<sit.Box> { state.container }) {
-        Some(container): container.Remove(item.button)
+        Some(container): {
+            container.Remove(item.button)
+            sit.ReleaseWidget(item.button)
+        }
         None: {}
     }
 }
@@ -358,6 +361,7 @@ fn trayUpdateIcon(key String) void {
             match trayPixmap(pixmap) {
                 Some(texture): {
                     image.SetFromPaintable(texture)
+                    sit.ReleasePaintable(texture)
                     return
                 }
                 None: {}

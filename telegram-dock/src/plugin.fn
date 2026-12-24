@@ -207,6 +207,7 @@ fn messagingDockAvatar(path String) sit.Image {
         return image
     }
     image.SetFromPaintable(texture)
+    sit.ReleasePaintable(texture)
     image
 }
 

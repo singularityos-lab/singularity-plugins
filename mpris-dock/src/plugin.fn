@@ -228,12 +228,27 @@ fn mprisDockSame(first col.Vec<mprisDockEntry>, second col.Vec<mprisDockEntry>) 
     same
 }
 
+/// Gives back the covers no entry shows any more.
+fn mprisDockForgetCovers(old col.Vec<mprisDockEntry>, fresh col.Vec<mprisDockEntry>) void {
+    old.Each(fn(index i32, entry mprisDockEntry) void capture(fresh) {
+        discard index
+        const cover = entry.cover else { return }
+        const next = mprisDockFind(fresh, entry.playerId)
+        const kept = match next {
+            Some(found): found.artUrl == entry.artUrl && found.cover.IsSome()
+            None: false
+        }
+        if !kept { sit.ReleasePaintable(cover) }
+    })
+}
+
 fn mprisDockFinish() void {
     var again = false
     var extension Option<plugins.DockItemExtension> = .None
     mprisDock.Edit(fn(&state mprisDockState) void capture(&again, &extension) {
         const fresh = replace state.fresh with col.NewVec<mprisDockEntry>()
         const same = mprisDockSame(state.entries, fresh)
+        mprisDockForgetCovers(state.entries, fresh)
         state.entries = fresh
         state.polling = false
         again = replace state.again with false

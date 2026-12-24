@@ -6,7 +6,11 @@ import std.text
 
 fn coverLimit() u64 { 16777216 }
 
-fn shrunk(cover sit.Texture, pixels i32) Option<sit.Texture> { .Some(sinty.ShrinkTexture(cover, pixels, pixels)) }
+fn shrunk(cover sit.Texture, pixels i32) Option<sit.Texture> {
+    const fitting = sinty.ShrinkTexture(cover, pixels, pixels)
+    if fitting.GetWidth() != cover.GetWidth() || fitting.GetHeight() != cover.GetHeight() { sit.ReleasePaintable(cover) }
+    .Some(fitting)
+}
 
 fn readCover(path String, pixels i32) Option<sit.Texture> {
     if path == "" return .None
@@ -21,7 +25,7 @@ fn receivedCover(answer sinty.HttpAnswer, pixels i32) Option<sit.Texture> {
 }
 
 /// Loads the artwork of a player from a file or from the network and answers once; a cover that
-/// cannot be read answers with nothing.
+/// cannot be read answers with nothing. The receiver gives the picture back with sit.ReleasePaintable.
 fn Load(url String, pixels i32, seconds u32, $done fn(Option<sit.Texture>) void) void {
     if text.StartsWith(url, "file://") {
         done(readCover(sinty.PathFromUri(url), pixels))
