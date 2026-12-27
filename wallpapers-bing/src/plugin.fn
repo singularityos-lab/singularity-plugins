@@ -1,0 +1,66 @@
+package singularity.plugin.wallpapers_bing
+
+import sinty
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.gobject as gobject
+
+extern c fn wbActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_wb_activate {
+    if isNull(instance) || isNull(context) return
+    const owner = gobject.ObjectFrom(instance, false)
+    const host = gobject.ObjectFrom(context, false)
+    sinty.RegisterPluginWallpaper(owner, host, bingProvider())
+}
+
+extern c fn wbDeactivate(
+    instance *void
+) void as singularity_plugin_wb_deactivate {
+    if isNull(instance) return
+    const owner = gobject.ObjectFrom(instance, false)
+    sinty.RemovePluginWallpaper(owner, sinty.WallpaperBingProviderId())
+}
+
+extern c fn wbSettingsWidget(
+    instance *void
+) *void as singularity_plugin_wb_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        i18n.Tr(
+            "Adds Bing's daily wallpaper images to the wallpaper browser. " +
+            "Requires the singularity-wallpaper-bing helper."
+        )
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn wbIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wb_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = wbActivate
+    const deact extern c fn(*void) void = wbDeactivate
+    const settings extern c fn(*void) *void = wbSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = wbIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WallpapersBingPlugin",
+        pointerAddress(init)
+    )
+}

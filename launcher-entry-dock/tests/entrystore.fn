@@ -1,0 +1,78 @@
+package singularity.plugin.launcher_entry_dock
+
+import keyfile
+import sinty
+
+fn counts(count i64, visible bool) sinty.Variant {
+    var values = sinty.NewVariantBuilder("a{sv}")
+    values.AddEntry("count", sinty.VariantInt64(count))
+    values.AddEntry("count-visible", sinty.VariantBool(visible))
+    values.End()
+}
+
+fn news(&store keyfile.KeyFile) void {
+    const uri = "application://dev.sinty.news.desktop"
+    expect(mergeUpdate(&store, uri, ":1.7", counts(4, true)))
+    store.SetBoolean("dev.sinty.news", "app-owned", true) else {
+        panic("could not mark news as owned")
+    }
+}
+
+test "merge and hide" {
+    var store = keyfile.New()
+    const uri = "application://dev.sinty.Store.desktop"
+    expect(mergeUpdate(&store, uri, ":1.5", counts(3, true)))
+    const state = entryFor(store, "dev.sinty.store")
+    expect(state.desktop == "dev.sinty.Store" && state.count == 3)
+    var more = sinty.NewVariantBuilder("a{sv}")
+    more.AddEntry("count", sinty.VariantInt32(101))
+    expect(mergeUpdate(&store, uri, ":1.5", more.End()))
+    expect(entryFor(store, "dev.sinty.store").badge() == "99+")
+    expect(mergeUpdate(&store, uri, ":1.5", counts(0, false)))
+    expect(store.Groups().Len() == 0)
+}
+
+test "only remove app-owned entries when the sender vanishes" {
+    var store = keyfile.New()
+    news(&store)
+    const uri = "application://dev.sinty.store.desktop"
+    expect(mergeUpdate(&store, uri, ":1.8", counts(2, true)))
+    expect(dropOwner(&store, ":1.7"))
+    expect(!store.HasGroup("dev.sinty.news"))
+    expect(!dropOwner(&store, ":1.8"))
+    expect(store.HasGroup("dev.sinty.store"))
+}
+
+test "new sender resets ownership" {
+    var store = keyfile.New()
+    news(&store)
+    const uri = "application://dev.sinty.news.desktop"
+    expect(mergeUpdate(&store, uri, ":1.9", counts(5, true)))
+    expect(!entryFor(store, "dev.sinty.news").owned)
+    expect(!dropOwner(&store, ":1.7"))
+}
+
+test "launcher cache round trip" {
+    var store = keyfile.New()
+    const uri = "application://dev.sinty.Store.desktop"
+    expect(mergeUpdate(&store, uri, ":1.8", counts(2, true)))
+    var values = sinty.NewVariantBuilder("a{sv}")
+    values.AddEntry("progress", sinty.VariantDouble(0.5))
+    values.AddEntry("progress-visible", sinty.VariantBool(true))
+    values.AddEntry("label", sinty.VariantText("disk.iso"))
+    const drive = "application://dev.sinty.drivewriter.desktop"
+    expect(mergeUpdate(&store, drive, ":1.9", values.End()))
+    store.SetBoolean("dev.sinty.drivewriter", "app-owned", true) else {
+        panic("could not mark drivewriter as owned")
+    }
+    const copy = loadStore(store.Text())
+    expect(copy.Groups().Len() == 2)
+    const s = entryFor(copy, "dev.sinty.store")
+    expect(s.count == 2 && s.countVisible && !s.owned)
+    expect(s.sender == ":1.8" && s.desktop == "dev.sinty.Store")
+    const d = entryFor(copy, "dev.sinty.drivewriter")
+    expect(d.progress == 0.5 && d.progressVisible && d.owned)
+    expect(d.label == "disk.iso")
+    expect(loadStore("not a key file [").Groups().Len() == 0)
+    expect(copy.Groups().Len() == 2)
+}

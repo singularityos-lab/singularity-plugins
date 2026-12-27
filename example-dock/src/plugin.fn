@@ -1,0 +1,375 @@
+package singularity.plugin.example_dock
+
+import sinty.plugins as plugins
+import sit
+import sit.display as display
+import sit.gio as gio
+import sit.gobject as gobject
+
+export c var edContextAddr usize as singularity_plugin_ed_ctx = 0
+export c var edProviderAddr usize as singularity_plugin_ed_prov = 0
+export c var edCssAddr usize as singularity_plugin_ed_css = 0
+export c var edMon0 usize as singularity_plugin_ed_m0 = 0
+export c var edWin0 usize as singularity_plugin_ed_w0 = 0
+export c var edMon1 usize as singularity_plugin_ed_m1 = 0
+export c var edWin1 usize as singularity_plugin_ed_w1 = 0
+export c var edMon2 usize as singularity_plugin_ed_m2 = 0
+export c var edWin2 usize as singularity_plugin_ed_w2 = 0
+export c var edMon3 usize as singularity_plugin_ed_m3 = 0
+export c var edWin3 usize as singularity_plugin_ed_w3 = 0
+
+fn appIds() [5]String {
+    [
+        "dev.sinty.files.desktop",
+        "dev.sinty.browser.desktop",
+        "dev.sinty.music.desktop",
+        "dev.sinty.edit.desktop",
+        "dev.sinty.calculator.desktop"
+    ]
+}
+
+fn findWindowForMonitor(monAddr usize) usize {
+    // SAFETY: single-threaded SIT main loop owns monitor-window slots.
+    unsafe {
+        if edMon0 == monAddr return edWin0
+        if edMon1 == monAddr return edWin1
+        if edMon2 == monAddr return edWin2
+        if edMon3 == monAddr return edWin3
+        return 0
+    }
+}
+
+fn storeWindowForMonitor(monAddr usize, winAddr usize) void {
+    // SAFETY: single-threaded SIT main loop stores monitor-window slot.
+    unsafe {
+        if edMon0 == 0 {
+            edMon0 = monAddr
+            edWin0 = winAddr
+            return
+        }
+        if edMon1 == 0 {
+            edMon1 = monAddr
+            edWin1 = winAddr
+            return
+        }
+        if edMon2 == 0 {
+            edMon2 = monAddr
+            edWin2 = winAddr
+            return
+        }
+        if edMon3 == 0 {
+            edMon3 = monAddr
+            edWin3 = winAddr
+        }
+    }
+}
+
+fn clearWindowForMonitor(monAddr usize) usize {
+    // SAFETY: single-threaded SIT main loop clears monitor-window slot.
+    unsafe {
+        if edMon0 == monAddr {
+            const w = edWin0
+            edMon0 = 0
+            edWin0 = 0
+            return w
+        }
+        if edMon1 == monAddr {
+            const w = edWin1
+            edMon1 = 0
+            edWin1 = 0
+            return w
+        }
+        if edMon2 == monAddr {
+            const w = edWin2
+            edMon2 = 0
+            edWin2 = 0
+            return w
+        }
+        if edMon3 == monAddr {
+            const w = edWin3
+            edMon3 = 0
+            edWin3 = 0
+            return w
+        }
+        return 0
+    }
+}
+
+extern c fn edCreateContent(
+    instance *void,
+    monitor *void
+) *void as singularity_plugin_ed_create_content {
+    discard instance
+    discard monitor
+    // SAFETY: null because this provider uses SURFACE_OWNERSHIP mode.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn edToggle(instance *void) void as singularity_plugin_ed_toggle {
+    discard instance
+}
+
+extern c fn edSurfaceActivate(
+    instance *void,
+    monitor *void
+) void as singularity_plugin_ed_surface_activate {
+    discard instance
+    if isNull(monitor) return
+    const monAddr = pointerAddress(monitor)
+    if findWindowForMonitor(monAddr) != 0 return
+    const win = sit.NewWindow()
+    win.AddCssClass("example-dock")
+    sit.LayerInitForWindow(win)
+    sit.LayerSetMonitor(win, display.MonitorFrom(monitor, false))
+    sit.LayerSetLayer(win, .Overlay)
+    sit.LayerSetAnchor(win, .Bottom, true)
+    sit.LayerSetMargin(win, .Bottom, 12)
+    sit.LayerSetExclusiveZone(win, 0)
+    const pill = sit.NewBox(.Horizontal, 8)
+    pill.AddCssClass("example-dock-pill")
+    pill.SetHalign(.Center)
+    pill.SetMarginStart(14)
+    pill.SetMarginEnd(14)
+    pill.SetMarginTop(8)
+    pill.SetMarginBottom(8)
+    const ids = appIds()
+    var index usize = 0
+    while index < len(ids) {
+        const info = gio.DesktopAppInfoNewFromFilename(ids[index])
+        match info {
+            Some(app): {
+                const btn = sit.NewButton()
+                btn.AddCssClass("example-dock-item")
+                btn.SetHasFrame(false)
+                const img = sit.NewImage()
+                img.SetPixelSize(44)
+                img.SetFromIconName("application-x-executable")
+                btn.SetChild(img)
+                btn.SetTooltipText(app.GetDisplayName())
+                const appPtr = pointerAddress(gobject.Own(app.Pointer(), false))
+                discard btn.ConnectClicked(
+                    fn() void capture(appPtr) {
+                        // SAFETY: appPtr stays valid for the dock lifetime.
+                        unsafe {
+                            const target = gio.AppInfoFrom(
+                                pointerFromAddress<*void>(appPtr),
+                                false
+                            )
+                            const ctx = gio.NewAppLaunchContext()
+                            match gio.AppInfoLaunch(target, ctx) {
+                                Ok(_): {}
+                                Err(_): {}
+                            }
+                        }
+                    }
+                )
+                pill.Append(btn)
+            }
+            None: {}
+        }
+        index += 1
+    }
+    win.SetChild(pill)
+    win.Present()
+    storeWindowForMonitor(
+        monAddr,
+        pointerAddress(gobject.Own(win.Pointer(), false))
+    )
+}
+
+extern c fn edSurfaceDeactivate(
+    instance *void,
+    monitor *void
+) void as singularity_plugin_ed_surface_deactivate {
+    discard instance
+    if isNull(monitor) return
+    const winAddr = clearWindowForMonitor(pointerAddress(monitor))
+    if winAddr == 0 return
+    // SAFETY: winAddr was owned via gobject.Own on surface_activate.
+    unsafe {
+        const winPtr = pointerFromAddress<*void>(winAddr)
+        sit.WindowFrom(winPtr, false).Destroy()
+        gobject.Unref(winPtr)
+    }
+}
+
+extern c fn edGetRole(instance *void) i32 as singularity_plugin_ed_role {
+    discard instance
+    0
+}
+
+extern c fn edGetMode(instance *void) i32 as singularity_plugin_ed_mode {
+    discard instance
+    1
+}
+
+extern c fn edGetPriority(instance *void) i32 as singularity_plugin_ed_prio {
+    discard instance
+    100
+}
+
+extern c fn edGetAnchor(instance *void) i32 as singularity_plugin_ed_anchor {
+    discard instance
+    0
+}
+
+extern c fn edProviderIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ed_prov_iface_init {
+    discard data
+    const cc extern c fn(*void, *void) *void = edCreateContent
+    const sa extern c fn(*void, *void) void = edSurfaceActivate
+    const sd extern c fn(*void, *void) void = edSurfaceDeactivate
+    const tg extern c fn(*void) void = edToggle
+    const gr extern c fn(*void) i32 = edGetRole
+    const gm extern c fn(*void) i32 = edGetMode
+    const gp extern c fn(*void) i32 = edGetPriority
+    const ga extern c fn(*void) i32 = edGetAnchor
+    gobject.SetSlot(table, 0, pointerAddress(cc))
+    gobject.SetSlot(table, 1, pointerAddress(sa))
+    gobject.SetSlot(table, 2, pointerAddress(sd))
+    gobject.SetSlot(table, 3, pointerAddress(tg))
+    gobject.SetSlot(table, 4, pointerAddress(gr))
+    gobject.SetSlot(table, 5, pointerAddress(gm))
+    gobject.SetSlot(table, 6, pointerAddress(gp))
+    gobject.SetSlot(table, 7, pointerAddress(ga))
+}
+
+fn loadDockCss() void {
+    const css = sit.NewCssProvider()
+    const rules = ".example-dock-pill { background: alpha(@window_bg_color, " +
+        "0.75); border-radius: 22px; border: 1px solid " +
+        "alpha(@window_fg_color, 0.12); box-shadow: 0 6px 24px " +
+        "alpha(black, 0.35); } .example-dock-item { border-radius: 14px; " +
+        "padding: 6px; } .example-dock-item:hover { background: " +
+        "alpha(@window_fg_color, 0.12); }"
+    css.LoadFromString(rules)
+    match display.DisplayGetDefault() {
+        Some(disp): sit.StyleContextAddProviderForDisplay(disp, css, 600)
+        None: {}
+    }
+    // SAFETY: single-threaded SIT main loop owns css provider until deactivate.
+    unsafe {
+        edCssAddr = pointerAddress(gobject.Own(css.Pointer(), false))
+    }
+}
+
+extern c fn edActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_ed_activate {
+    discard instance
+    if isNull(context) return
+    loadDockCss()
+    const init extern c fn(*void, *void) void = edProviderIfaceInit
+    const provider = plugins.NewInterfaceObject(
+        "ExampleDockSurfaceProvider",
+        plugins.ShellSurfaceProviderType(),
+        pointerAddress(init)
+    )
+    // SAFETY: single-threaded SIT main loop owns provider and context handles.
+    unsafe {
+        edContextAddr = pointerAddress(gobject.Own(context, false))
+        edProviderAddr = pointerAddress(provider)
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddShellSurfaceProvider(provider)
+    }
+}
+
+extern c fn edDeactivate(
+    instance *void
+) void as singularity_plugin_ed_deactivate {
+    discard instance
+    edReleaseProvider()
+    edReleaseCss()
+    // SAFETY: single-threaded SIT main loop releases the context.
+    unsafe {
+        if edContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(edContextAddr))
+            edContextAddr = 0
+        }
+    }
+}
+
+fn edReleaseSurface(provider *void, monitor usize) void {
+    if monitor == 0 return
+    // SAFETY: the monitor address was stored from a live monitor object.
+    unsafe {
+        edSurfaceDeactivate(provider, pointerFromAddress<*void>(monitor))
+    }
+}
+
+fn edReleaseProvider() void {
+    // SAFETY: single-threaded SIT main loop tears down the surfaces.
+    unsafe {
+        if edProviderAddr == 0 return
+        const provPtr = pointerFromAddress<*void>(edProviderAddr)
+        edReleaseSurface(provPtr, edMon0)
+        edReleaseSurface(provPtr, edMon1)
+        edReleaseSurface(provPtr, edMon2)
+        edReleaseSurface(provPtr, edMon3)
+        if edContextAddr != 0 {
+            const ctx = plugins.PluginContextFrom(
+                pointerFromAddress<*void>(edContextAddr),
+                false
+            )
+            ctx.RemoveShellSurfaceProvider(provPtr)
+        }
+        gobject.Unref(provPtr)
+        edProviderAddr = 0
+    }
+}
+
+fn edReleaseCss() void {
+    // SAFETY: single-threaded SIT main loop removes and unrefs the CSS.
+    unsafe {
+        if edCssAddr == 0 return
+        const cssPtr = pointerFromAddress<*void>(edCssAddr)
+        match display.DisplayGetDefault() {
+            Some(disp): sit.StyleContextRemoveProviderForDisplay(
+                disp,
+                sit.CssProviderFrom(cssPtr, false)
+            )
+            None: {}
+        }
+        gobject.Unref(cssPtr)
+        edCssAddr = 0
+    }
+}
+
+extern c fn edSettingsWidget(
+    instance *void
+) *void as singularity_plugin_ed_settings {
+    discard instance
+    // SAFETY: null means no settings widget.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn edIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ed_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = edActivate
+    const deact extern c fn(*void) void = edDeactivate
+    const settings extern c fn(*void) *void = edSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = edIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "ExampleDockPlugin",
+        pointerAddress(init)
+    )
+}

@@ -1,0 +1,106 @@
+package singularity.plugin.wallpapers_stock
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sit.gio
+import std.format
+import std.json as tree
+import std.parse
+import std.text
+import texts
+
+fn stockChoices(
+    index String,
+    cancel Option<gio.Cancellable>,
+    done sinty.WallpaperChoicesReply
+) void {
+    discard index
+    discard cancel
+    done.Resolve(col.NewVec<sinty.WallpaperProviderChoice>())
+}
+
+fn pageCount(&doc tree.Object) Option<i32> {
+    const node = match doc.Take("page_count") {
+        Some(found): $found
+        None: { return .None }
+    }
+    match node {
+        Number(spelling): {
+            const count = parse.I32(spelling) else { return .None }
+            .Some(count)
+        }
+        _: .None
+    }
+}
+
+fn stockResponse(data String, id String, done sinty.WallpaperBrowseReply) void {
+    var doc = match sinty.WallpaperOcsDocument(data, true) {
+        Ok(value): $value
+        Err(problem): { done.Reject(problem.Message) return }
+    }
+    const items = sinty.WallpaperOpenverseItems(data, id) else problem {
+        done.Reject(problem.Message)
+        return
+    }
+    var result = sinty.NewWallpaperProviderResult()
+    result.Items = $items
+    result.PageCount = match pageCount(&doc) {
+        Some(count): count
+        None: { done.Reject("Invalid stock photo page count") return }
+    }
+    match doc.Take("stale") {
+        Some(node): {
+            result.Stale = match node { Bool(flag): flag _: false }
+        }
+        None: {}
+    }
+    done.Resolve($result)
+}
+
+fn stockProvider(id String) sinty.WallpaperProvider {
+    const unsplash = id == "unsplash"
+    const name = if unsplash { i18n.Tr("Unsplash") } else {
+        i18n.Tr("Openverse")
+    }
+    const path = "singularity-wallpaper-" + id
+    const provider = text.Copy(id)
+    const importPath = text.Copy(path)
+    return sinty.NewWallpaperProvider(id, name, unsplash, true, stockChoices,
+        fn(choice String, query String, page i32, refresh bool,
+            cancel Option<gio.Cancellable>, done sinty.WallpaperBrowseReply)
+        void capture($provider, $path) {
+            discard choice
+            var args = texts.NewList()
+            args.Append(text.Copy(path))
+            args.Append("search")
+            args.Append(text.Copy(query))
+            args.Append("--page")
+            args.Append(format.I32(page))
+            if refresh { args.Append("--refresh") }
+            const helper = sinty.NewWallpaperHelperProvider(path)
+            const selected = text.Copy(provider)
+            helper.Command(args, cancel, 90, false, .None,
+                fn(reply Result<String, String>) void capture($selected, done) {
+                    match reply {
+                        Ok(data): { stockResponse(data, selected, done) }
+                        Err(message): { done.Reject(message) }
+                    }
+                })
+        },
+        fn(item sinty.WallpaperItem, cancel Option<gio.Cancellable>,
+            done sinty.WallpaperImportReply) void capture($importPath) {
+            var args = texts.NewList()
+            args.Append(text.Copy(importPath))
+            args.Append("import")
+            args.Append(text.Copy(item.Id))
+            const helper = sinty.NewWallpaperHelperProvider(importPath)
+            helper.Command(args, cancel, 600, false, .None,
+                fn(reply Result<String, String>) void capture(done) {
+                    match reply {
+                        Ok(path): { done.Resolve(path) }
+                        Err(message): { done.Reject(message) }
+                    }
+                })
+        })
+}

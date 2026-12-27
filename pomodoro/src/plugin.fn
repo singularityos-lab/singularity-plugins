@@ -1,0 +1,321 @@
+package singularity.plugin.pomodoro
+
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.format
+
+export c var pomContextAddr usize as singularity_plugin_pom_ctx = 0
+export c var pomBoxAddr usize as singularity_plugin_pom_box = 0
+export c var pomBtnAddr usize as singularity_plugin_pom_btn = 0
+export c var pomLblAddr usize as singularity_plugin_pom_lbl = 0
+export c var pomTimer u32 as singularity_plugin_pom_timer = 0
+export c var pomSeconds i32 as singularity_plugin_pom_secs = 1500
+export c var pomRunning i32 as singularity_plugin_pom_run = 0
+export c var pomInBreak i32 as singularity_plugin_pom_brk = 0
+export c var pomWorkMin i32 as singularity_plugin_pom_work = 25
+export c var pomBreakMin i32 as singularity_plugin_pom_break = 5
+
+fn formatClock(seconds i32) String {
+    const mins = seconds / 60
+    const secs = seconds % 60
+    var pad = ""
+    if secs < 10 {
+        pad = "0"
+    }
+    format.I32(mins) + ":" + pad + format.I32(secs)
+}
+
+fn updatePomodoroLabel() void {
+    // SAFETY: single-threaded SIT main loop owns label and timer state.
+    unsafe {
+        if pomLblAddr == 0 return
+        const lbl = sit.LabelFrom(pointerFromAddress<*void>(pomLblAddr), false)
+        lbl.SetLabel(formatClock(pomSeconds))
+        if pomInBreak != 0 {
+            lbl.AddCssClass("pomodoro-break")
+            lbl.RemoveCssClass("pomodoro-work")
+            return
+        }
+        lbl.AddCssClass("pomodoro-work")
+        lbl.RemoveCssClass("pomodoro-break")
+    }
+}
+
+fn resetPomodoro() void {
+    // SAFETY: single-threaded SIT main loop resets timer state.
+    unsafe {
+        pomInBreak = 0
+        pomSeconds = pomWorkMin * 60
+    }
+    updatePomodoroLabel()
+}
+
+fn stopPomodoro() void {
+    // SAFETY: single-threaded SIT main loop stops timer and updates UI.
+    unsafe {
+        if pomTimer != 0 {
+            discard glib.SourceRemove(pomTimer)
+            pomTimer = 0
+        }
+        pomRunning = 0
+        pomInBreak = 0
+        if pomBtnAddr != 0 {
+            const btn = sit.ButtonFrom(
+                pointerFromAddress<*void>(pomBtnAddr),
+                false
+            )
+            btn.SetIconName("media-playback-start-symbolic")
+            btn.SetTooltipText("Start Pomodoro")
+        }
+    }
+    resetPomodoro()
+}
+
+fn pomodoroTick() bool {
+    // SAFETY: single-threaded SIT main loop callback.
+    unsafe {
+        pomSeconds -= 1
+        updatePomodoroLabel()
+        if pomSeconds > 0 return true
+        pomTimer = 0
+        pomRunning = 0
+        if pomInBreak == 0 {
+            if pomContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(pomContextAddr),
+                    false
+                )
+                ctx.Notify(
+                    "Pomodoro",
+                    "Work session complete! Time for a break."
+                )
+            }
+            pomInBreak = 1
+            pomSeconds = pomBreakMin * 60
+        } else {
+            if pomContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(pomContextAddr),
+                    false
+                )
+                ctx.Notify(
+                    "Pomodoro",
+                    "Break over! Ready for next work session?"
+                )
+            }
+            pomInBreak = 0
+            pomSeconds = pomWorkMin * 60
+        }
+        if pomBtnAddr != 0 {
+            const btn = sit.ButtonFrom(
+                pointerFromAddress<*void>(pomBtnAddr),
+                false
+            )
+            btn.SetIconName("media-playback-start-symbolic")
+            btn.SetTooltipText("Start Pomodoro")
+        }
+        updatePomodoroLabel()
+        return false
+    }
+}
+
+fn startPomodoro() void {
+    // SAFETY: single-threaded SIT main loop starts 1-second timer.
+    unsafe {
+        pomRunning = 1
+        if pomBtnAddr != 0 {
+            const btn = sit.ButtonFrom(
+                pointerFromAddress<*void>(pomBtnAddr),
+                false
+            )
+            btn.SetIconName("media-playback-stop-symbolic")
+            btn.SetTooltipText("Stop Pomodoro")
+        }
+        pomTimer = glib.TimeoutAddSecondsFull(0,
+            1,
+            fn() bool {
+                pomodoroTick()
+            }
+        )
+    }
+}
+
+fn togglePomodoro() void {
+    var active = false
+    // SAFETY: single-threaded SIT main loop reads running state.
+    unsafe {
+        active = pomRunning != 0
+    }
+    if active {
+        stopPomodoro()
+        return
+    }
+    startPomodoro()
+}
+
+extern c fn pomActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_pom_activate {
+    discard instance
+    if isNull(context) return
+    const box = sit.NewBox(.Horizontal, 4)
+    box.AddCssClass("pomodoro-widget")
+    box.SetValign(.Center)
+    const btn = sit.NewButtonFromIconName("media-playback-start-symbolic")
+    btn.AddCssClass("flat")
+    btn.AddCssClass("panel-button")
+    btn.SetTooltipText("Start Pomodoro")
+    discard btn.ConnectClicked(
+        fn() void {
+            togglePomodoro()
+        }
+    )
+    box.Append(btn)
+    const lbl = sit.NewLabel("25:00")
+    lbl.AddCssClass("caption-heading")
+    lbl.AddCssClass("pomodoro-time")
+    lbl.SetValign(.Center)
+    box.Append(lbl)
+    // SAFETY: single-threaded SIT main loop owns widget handles.
+    unsafe {
+        pomContextAddr = pointerAddress(gobject.Own(context, false))
+        pomBoxAddr = pointerAddress(gobject.Own(box.Pointer(), false))
+        pomBtnAddr = pointerAddress(gobject.Own(btn.Pointer(), false))
+        pomLblAddr = pointerAddress(gobject.Own(lbl.Pointer(), false))
+        resetPomodoro()
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddPanelWidget(
+            pointerFromAddress<*void>(pomBoxAddr),
+            sit.AlignValue(.End)
+        )
+    }
+}
+
+extern c fn pomDeactivate(
+    instance *void
+) void as singularity_plugin_pom_deactivate {
+    discard instance
+    stopPomodoro()
+    // SAFETY: single-threaded SIT main loop releases owned widgets.
+    unsafe {
+        if pomBoxAddr != 0 {
+            const boxPtr = pointerFromAddress<*void>(pomBoxAddr)
+            if pomContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(pomContextAddr),
+                    false
+                )
+                ctx.RemovePanelWidget(boxPtr)
+            }
+            gobject.Unref(boxPtr)
+            pomBoxAddr = 0
+        }
+        if pomBtnAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(pomBtnAddr))
+            pomBtnAddr = 0
+        }
+        if pomLblAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(pomLblAddr))
+            pomLblAddr = 0
+        }
+        if pomContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(pomContextAddr))
+            pomContextAddr = 0
+        }
+    }
+}
+
+extern c fn pomSettingsWidget(
+    instance *void
+) *void as singularity_plugin_pom_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+    const workRow = sit.NewBox(.Horizontal, 8)
+    const workLbl = sit.NewLabel("Work duration (min):")
+    workLbl.SetHexpand(true)
+    workLbl.SetHalign(.Start)
+    workRow.Append(workLbl)
+    const workSpin = sit.NewSpinButtonWithRange(1.0, 120.0, 1.0)
+    // SAFETY: single-threaded SIT main loop reads work duration.
+    unsafe {
+        workSpin.SetValue(f64.From(pomWorkMin))
+    }
+    const workSpinAddr = pointerAddress(gobject.Own(workSpin.Pointer(), false))
+    discard workSpin.ConnectValueChanged(
+        fn() void capture(workSpinAddr) {
+            // SAFETY: spin button stays alive while settings widget is shown.
+            unsafe {
+                const spin = sit.SpinButtonFrom(
+                    pointerFromAddress<*void>(workSpinAddr),
+                    false
+                )
+                const mins = i32.From(spin.GetValueAsInt())
+                pomWorkMin = mins
+                if pomRunning == 0 {
+                    resetPomodoro()
+                }
+            }
+        }
+    )
+    workRow.Append(workSpin)
+    box.Append(workRow)
+    const breakRow = sit.NewBox(.Horizontal, 8)
+    const breakLbl = sit.NewLabel("Break duration (min):")
+    breakLbl.SetHexpand(true)
+    breakLbl.SetHalign(.Start)
+    breakRow.Append(breakLbl)
+    const breakSpin = sit.NewSpinButtonWithRange(1.0, 60.0, 1.0)
+    // SAFETY: single-threaded SIT main loop reads break duration.
+    unsafe {
+        breakSpin.SetValue(f64.From(pomBreakMin))
+    }
+    const breakSpinAddr = pointerAddress(
+        gobject.Own(breakSpin.Pointer(), false)
+    )
+    discard breakSpin.ConnectValueChanged(
+        fn() void capture(breakSpinAddr) {
+            // SAFETY: spin button stays alive while settings widget is shown.
+            unsafe {
+                const spin = sit.SpinButtonFrom(
+                    pointerFromAddress<*void>(breakSpinAddr),
+                    false
+                )
+                pomBreakMin = i32.From(spin.GetValueAsInt())
+            }
+        }
+    )
+    breakRow.Append(breakSpin)
+    box.Append(breakRow)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn pomIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_pom_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = pomActivate
+    const deact extern c fn(*void) void = pomDeactivate
+    const settings extern c fn(*void) *void = pomSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = pomIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "PomodoroPlugin",
+        pointerAddress(init)
+    )
+}

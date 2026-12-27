@@ -1,0 +1,78 @@
+package singularity.plugin.telegram_dock
+
+import sinty
+import sit.gio
+import sit.glib
+import std.text
+import texts
+
+fn noExtension(id String) String {
+    if text.EndsWith(id, ".desktop") {
+        return texts.Slice(id, 0, text.ByteLen(id) - 8)
+    }
+    text.Copy(id)
+}
+
+fn compact(name String) String {
+    const joined = texts.Replace(texts.Replace(name, " ", ""), "-", "")
+    texts.Replace(texts.Replace(joined, "_", ""), ".", "")
+}
+
+fn similar(a String, b String) bool {
+    a != "" && b != "" && (text.Contains(a, b) || text.Contains(b, a))
+}
+
+fn messagingName(info gio.AppInfo, needle String) String {
+    if !gio.IsDesktopApp(info) return ""
+    const cats = gio.DesktopAppInfoGetString(info, "Categories")
+    if !text.Contains(cats, "InstantMessaging") &&
+        !text.Contains(cats, "Chat") && !text.Contains(cats, "IRCClient") {
+        return ""
+    }
+    const name = glib.Utf8Strdown(info.GetName(), -1)
+    const id = noExtension(glib.Utf8Strdown(info.GetId(), -1))
+    const normalized = compact(needle)
+    if similar(name, needle) || similar(compact(name), normalized) ||
+        similar(id, needle) || similar(compact(id), normalized) {
+        return $id
+    }
+    ""
+}
+
+fn messagingApp(ext *void, name String) String {
+    if name == "" return ""
+    const key = "chat-app-" + name
+    const saved = sinty.ObjectText(ext, key)
+    if saved != "" return $saved
+    const needle = glib.Utf8Strdown(name, -1)
+    var apps = gio.InstalledApps()
+    while true {
+        const info = match apps.Dequeue() {
+            Some(found): $found
+            None: { break }
+        }
+        const id = messagingName(info, needle)
+        if id == "" continue
+        sinty.SetObjectText(ext, key, id)
+        return $id
+    }
+    ""
+}
+
+fn launchChatApp(id String) void {
+    for candidate in [text.Copy(id), texts.Replace(id, "-", "."),
+        texts.Replace(id, "_", ".")] {
+        if sinty.LaunchDesktopApp(candidate) == "" return
+    }
+    var apps = gio.InstalledApps()
+    while true {
+        const info = match apps.Dequeue() {
+            Some(found): $found
+            None: { break }
+        }
+        if noExtension(glib.Utf8Strdown(info.GetId(), -1)) != id continue
+        const opened = gio.AppInfoLaunch(info, gio.NewAppLaunchContext())
+        else { continue }
+        if opened return
+    }
+}

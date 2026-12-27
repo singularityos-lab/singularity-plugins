@@ -1,0 +1,194 @@
+package singularity.plugin.launcher_entry_dock
+
+import keyfile
+import sinty
+import sinty.numeric
+import sit.glib
+import std.format
+import std.text
+
+struct entry {
+    desktop String
+    sender String
+    count i64
+    countVisible bool
+    progress f64
+    progressVisible bool
+    urgent bool
+    label String
+    owned bool
+
+    fn visible(self) bool {
+        self.countVisible || self.progressVisible || self.urgent
+    }
+
+    fn applyCount(&self, value sinty.Variant) void {
+        if value.Is("i") { self.count = i64.From(value.Int32()) }
+        if value.Is("x") { self.count = value.Int64() }
+    }
+
+    fn merge(&self, props sinty.Variant) void {
+        match props.Lookup("count") {
+            Some(value): { self.applyCount(value.Unboxed()) }
+            None: {}
+        }
+        self.countVisible = flag(props, "count-visible", self.countVisible)
+        self.progressVisible = flag(props, "progress-visible",
+            self.progressVisible)
+        self.urgent = flag(props, "urgent", self.urgent)
+        match props.Lookup("progress") {
+            Some(value): {
+                const v = value.Unboxed()
+                if v.Is("d") { self.progress = v.Double() }
+            }
+            None: {}
+        }
+        if self.count == 0 { self.label = "" }
+        match props.Lookup("label") {
+            Some(value): {
+                const v = value.Unboxed()
+                if v.Is("s") { self.label = v.Text() }
+            }
+            None: {}
+        }
+    }
+
+    fn save(self, &store keyfile.KeyFile) bool {
+        const g = self.desktop + ""
+        store.SetInt64(g, "count", self.count) else { return false }
+        store.SetBoolean(g, "count-visible", self.countVisible) else {
+            return false
+        }
+        store.SetString(g, "progress", numeric.Shortest(self.progress)) else {
+            return false
+        }
+        store.SetBoolean(g, "progress-visible", self.progressVisible) else {
+            return false
+        }
+        store.SetBoolean(g, "urgent", self.urgent) else { return false }
+        self.saveDetails(&store)
+    }
+
+    fn saveDetails(self, &store keyfile.KeyFile) bool {
+        const g = self.desktop + ""
+        if self.label != "" {
+            store.SetString(g, "label", self.label) else { return false }
+        }
+        if self.sender != "" {
+            store.SetString(g, "sender", self.sender) else { return false }
+        }
+        store.SetBoolean(g, "app-owned", self.owned) else { return false }
+        true
+    }
+
+    fn badge(self) String {
+        if !self.countVisible || self.count <= 0 {
+            return if self.urgent { "!" } else { "" }
+        }
+        if self.count > 99 return "99+"
+        format.I64(self.count)
+    }
+}
+
+fn flag(props sinty.Variant, key String, fallback bool) bool {
+    const raw = match props.Lookup(key) {
+        Some(found): $found
+        None: { return fallback }
+    }
+    const value = raw.Unboxed()
+    if value.Is("b") return value.Bool()
+    fallback
+}
+
+fn blankEntry() entry {
+    entry {
+        desktop = ""
+        sender = ""
+        count = 0
+        countVisible = false
+        progress = 0.0
+        progressVisible = false
+        urgent = false
+        label = ""
+        owned = false
+    }
+}
+
+fn optionalField(store keyfile.KeyFile, group String, key String) String {
+    const value = store.String(group, key) else { return "" }
+    value
+}
+
+fn loadEntry(store keyfile.KeyFile, g String) entry {
+    const count = store.Int64(g, "count") else { return blankEntry() }
+    const visible = store.Boolean(g, "count-visible") else {
+        return blankEntry()
+    }
+    const raw = optionalField(store, g, "progress")
+    const progress = match numeric.ParseReal(raw) {
+        Some(found): found
+        None: { return blankEntry() }
+    }
+    const show = store.Boolean(g, "progress-visible") else {
+        return blankEntry()
+    }
+    const urgent = store.Boolean(g, "urgent") else { return blankEntry() }
+    const owned = store.Boolean(g, "app-owned") else { return blankEntry() }
+    entry {
+        desktop = text.Copy(g)
+        sender = optionalField(store, g, "sender")
+        count = count
+        countVisible = visible
+        progress = progress
+        progressVisible = show
+        urgent = urgent
+        label = optionalField(store, g, "label")
+        owned = owned
+    }
+}
+
+fn entryFor(store keyfile.KeyFile, key String) entry {
+    const groups = store.Groups()
+    var i = 0
+    while i < groups.Len() {
+        const name = groups.At(i)
+        if glib.Utf8Strdown(name, -1) == key return loadEntry(store, name)
+        i += 1
+    }
+    blankEntry()
+}
+
+fn mergeUpdate(
+    &store keyfile.KeyFile,
+    uri String,
+    sender String,
+    props sinty.Variant
+) bool {
+    const key = AppIdFromUri(uri)
+    if key == "" return false
+    var state = entryFor(store, key)
+    if state.desktop != "" {
+        store.RemoveGroup(state.desktop) else { return false }
+    }
+    state.desktop = desktopFromUri(uri)
+    if state.sender != sender { state.owned = false }
+    state.sender = text.Copy(sender)
+    state.merge(props)
+    if !state.visible() return true
+    state.save(&store)
+}
+
+fn dropOwner(&store keyfile.KeyFile, sender String) bool {
+    const groups = store.Groups()
+    var i = 0
+    var changed = false
+    while i < groups.Len() {
+        const name = groups.At(i)
+        i += 1
+        const state = loadEntry(store, name)
+        if !state.owned || state.sender != sender continue
+        store.RemoveGroup(name) else { continue }
+        changed = true
+    }
+    changed
+}

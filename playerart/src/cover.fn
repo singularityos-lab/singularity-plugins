@@ -1,0 +1,73 @@
+package playerart
+
+import sinty
+import sinty.services as services
+import sit.display as display
+import sit.gio as gio
+import sit.glib as glib
+import std.fs
+import std.text
+
+fn fetch(url String, stop gio.Cancellable) String {
+    const path = fs.CreateTempFile(glib.GetUserRuntimeDir(), "player-art-")
+    else { return "" }
+    const spec = services.DownloadSpec {
+        Url = text.Copy(url)
+        Destination = text.Copy(path)
+        Agent = "Singularity"
+        Sha256 = ""
+        Size = 0
+        Limit = 16777216
+    }
+    services.DownloadFile(spec, stop, fn(percent i32) void {
+        discard percent
+    }) else {
+        discard glib.Remove(path)
+        return ""
+    }
+    $path
+}
+
+fn readCover(path String) Option<display.Texture> {
+    if path == "" return .None
+    const cover = display.NewTextureFromFilename(path) else { return .None }
+    .Some($cover)
+}
+
+// Delivers local artwork immediately or schedules a bounded HTTP transfer.
+// Returns false if the worker could not start and no callback will run.
+fn Load(
+    url String,
+    seconds u32,
+    $done fn(Option<display.Texture>) void
+) bool {
+    if text.StartsWith(url, "file://") {
+        done(readCover(sinty.PathFromUri(url)))
+        return true
+    }
+    if !text.StartsWith(url, "http://") && !text.StartsWith(url, "https://") {
+        done(.None)
+        return true
+    }
+    const stop = gio.NewCancellable()
+    const guard = gio.CancellableFrom(stop.Pointer(), false)
+    const timer = glib.TimeoutAddSecondsFull(0, seconds,
+        fn() bool capture($guard) {
+            guard.Cancel()
+            false
+        })
+    const pending = gio.CancellableFrom(stop.Pointer(), false)
+    const source = text.Copy(url)
+    const started = sinty.RunCancellable<String>(stop,
+        fn(request gio.Cancellable) String capture($source) {
+            fetch(source, request)
+        },
+        fn(path String) void capture($pending, timer, $done) {
+            if !pending.IsCancelled() { discard glib.SourceRemove(timer) }
+            const result = readCover(path)
+            if path != "" { discard glib.Remove(path) }
+            done(result)
+        })
+    if !started { discard glib.SourceRemove(timer) }
+    started
+}

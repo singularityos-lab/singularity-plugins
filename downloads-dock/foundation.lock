@@ -1,0 +1,123 @@
+format foundation.lock/v1
+root singularity.plugin.downloads_dock 0.1.0
+target linux
+native c downloads-dock - sha256:192a4e88818adbfd1f320acadf83c122c6a7a569bfcf6eb18f99fd2c056a99de
+package download 0.1.5 sha256:cbe158093005ad2f8c86e1e79f60b0252a39a3e54785763603fe708bb00589f0 registry foundation
+package ed25519 0.1.0 sha256:1f29c752e3a5fdadafdb484b31cf328d93cda8646c91ea13bdde047998cf1f73 registry foundation
+package keyfile 0.1.1 sha256:0b96b1a85cf32b77f7076a8244d7800e1460a959eae8cb3b46841119d2527cb4 registry foundation
+package linux 0.2.20 sha256:887a0da74bf6ea129168806b16dbd9c2d13f0626cb306fba11c3186c1b7be5ba registry foundation
+package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
+package sinty 0.1.62 sha256:e2a2191705a716e9900be27cc0c30b9859012d35ca3d8c01f7494e5452d82f2d registry foundation
+package sinty.collections 0.1.3 sha256:dc49926da5e0321bfd2007a03ec1c0dadc7adeef35744664cbc4578cea7cfe19 registry foundation
+package sinty.i18n 0.1.7 sha256:ba3a5358932fc81c9093c16ab95eeeff263ca26f9ed57f8d0e58b2ce0809bc79 registry foundation
+package sinty.iride.native 0.1.0 sha256:0e31e722639b18e6440a7de27a08fb1cd1ec88b3b88a131d65fdf62bf191543c registry foundation
+package sinty.json 0.1.5 sha256:d4ce1658f885ce70cbc8f8f3b8d3c7695f168b854100b661e1f8f4e571f96e7d registry foundation
+package sinty.numeric 0.1.5 sha256:172252473022b74fd465d2b8d336f9778e6fdc8753fbf9cc762331174973836c registry foundation
+package sinty.plugins 0.2.12 sha256:fc30dc3f2c84eb087fc74381f3a38e9ccb36258851abacb11f7bfa1e32d5ff6e registry foundation
+package sinty.style 0.1.2 sha256:077093773d82de489ea2cb465d8277e1937a04993d8b4506bf6fab55713f4a47 registry foundation
+package sinty.system 0.1.15 sha256:29fa79322657ad8b8676e3a10ad604cded56cf58fbdaaee4ca9458546f667f5d registry foundation
+package sinty.xml 0.1.1 sha256:918764a25099854ecc715cb2e8ebd9a906cc44e2e35df338ada0b5f90a256761 registry foundation
+package sit 0.1.18 sha256:50488714c5320c95542c141abecfe5b1fc2213b84fb9cf7a832f29a48621e258 registry foundation
+package sit.cairo 0.1.4 sha256:df61371f389bfdb86563e1cd02b9ad58ba439cc5d456ab20329d0c56afe86c14 registry foundation
+package sit.display 0.1.10 sha256:f0b68ed358bf912c4118b46733cfcf9d947f6f5d57a57f479d31ee007c08fc90 registry foundation
+package sit.gio 0.1.21 sha256:9a68a561ff1595baff328eb90d0d16347742d050486df6f69d40c0de566c275f registry foundation
+package sit.glib 0.1.18 sha256:e29d3cd0dbca3ffbefb05885ba12e85ca0a880a9d28b9ea2beff51fd36a422a2 registry foundation
+package sit.gobject 0.1.10 sha256:c3f414005c9208f8a83c2671124ca4637b25c8c68d4a5a5d1f971ed3d592407a registry foundation
+package sit.pango 0.1.4 sha256:621d91296bb2d2f96800a76d4cb3cbe068d2ae119522b750cab93b5ebd62cce6 registry foundation
+package sit.peas 0.1.0 sha256:379e1a6b9bcac91880095bb743baad0c11be7b02787c14230afb851cb3870734 registry foundation
+package sit.render 0.1.3 sha256:4a21bb35db842461de390bdaf0d04d818d0da6113b15a1babccb63b45f3a9fd7 registry foundation
+package texts 0.1.15 sha256:961d67d441c18041d282dbe616d643eba360eaa2ec1671c8c41671858d9e9abe registry foundation
+package users 0.1.2 sha256:f7665909a37b0e3917282a6523f25e3e45736961b0c508815f2392302fb8b6e5 registry foundation
+package xdg 0.1.1 sha256:b01b822c9aea4c25605f9c010d7b92d49543b9cf304e154d5e93d767c4619c73 registry foundation
+edge download linux
+edge keyfile reals
+edge keyfile texts
+edge linux texts
+edge singularity.plugin.downloads_dock reals
+edge singularity.plugin.downloads_dock sinty
+edge singularity.plugin.downloads_dock sinty.numeric
+edge singularity.plugin.downloads_dock sinty.plugins
+edge singularity.plugin.downloads_dock sit
+edge singularity.plugin.downloads_dock sit.gio
+edge singularity.plugin.downloads_dock sit.glib
+edge singularity.plugin.downloads_dock sit.gobject
+edge singularity.plugin.downloads_dock texts
+edge singularity.plugin.downloads_dock xdg
+edge sinty download
+edge sinty keyfile
+edge sinty linux
+edge sinty reals
+edge sinty sinty.collections
+edge sinty sinty.i18n
+edge sinty sinty.iride.native
+edge sinty sinty.json
+edge sinty sinty.numeric
+edge sinty sinty.style
+edge sinty sinty.xml
+edge sinty sit
+edge sinty sit.cairo
+edge sinty sit.display
+edge sinty sit.gio
+edge sinty sit.glib
+edge sinty sit.gobject
+edge sinty sit.pango
+edge sinty sit.render
+edge sinty texts
+edge sinty.i18n texts
+edge sinty.json sinty.collections
+edge sinty.numeric reals
+edge sinty.plugins ed25519
+edge sinty.plugins keyfile
+edge sinty.plugins sinty.collections
+edge sinty.plugins sinty.i18n
+edge sinty.plugins sinty.system
+edge sinty.plugins sit.gio
+edge sinty.plugins sit.glib
+edge sinty.plugins sit.gobject
+edge sinty.plugins sit.peas
+edge sinty.plugins texts
+edge sinty.plugins xdg
+edge sinty.system keyfile
+edge sinty.system reals
+edge sinty.system sinty.collections
+edge sinty.system sit.gio
+edge sinty.system sit.glib
+edge sinty.system sit.gobject
+edge sinty.system texts
+edge sinty.system xdg
+edge sinty.xml sinty.collections
+edge sinty.xml sinty.numeric
+edge sinty.xml texts
+edge sit sit.cairo
+edge sit sit.display
+edge sit sit.gio
+edge sit sit.glib
+edge sit sit.gobject
+edge sit sit.pango
+edge sit sit.render
+edge sit.cairo sit.glib
+edge sit.display sit.cairo
+edge sit.display sit.gio
+edge sit.display sit.glib
+edge sit.display sit.gobject
+edge sit.display sit.pango
+edge sit.gio sit.glib
+edge sit.gio sit.gobject
+edge sit.gobject sit.glib
+edge sit.pango sit.cairo
+edge sit.pango sit.glib
+edge sit.pango sit.gobject
+edge sit.peas sit.gio
+edge sit.peas sit.glib
+edge sit.peas sit.gobject
+edge sit.render sit.cairo
+edge sit.render sit.display
+edge sit.render sit.gio
+edge sit.render sit.glib
+edge sit.render sit.gobject
+edge sit.render sit.pango
+edge users linux
+edge users texts
+edge xdg linux
+edge xdg texts
+edge xdg users

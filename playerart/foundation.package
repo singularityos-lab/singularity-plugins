@@ -1,0 +1,12 @@
+format foundation.package/v1
+name playerart
+version 0.1.0
+language 1
+fcs strict
+target linux
+source src
+dependency sinty ^0.1.22 registry foundation
+dependency sinty.services ^0.1.9 registry foundation
+dependency sit.display ^0.1.4 registry foundation
+dependency sit.gio ^0.1.17 registry foundation
+dependency sit.glib ^0.1.7 registry foundation

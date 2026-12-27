@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Edit;
 
 namespace HtmlPreview {
@@ -69,7 +69,7 @@ namespace HtmlPreview {
 
         private void render () {
             if (current == null) return;
-            Gtk.TextIter s, e;
+            Sit.TextIter s, e;
             current.get_buffer ().get_bounds (out s, out e);
             var file = current.get_file ();
             web.load_html (current.get_buffer ().get_text (s, e, false), file != null ? file.get_uri () : null);

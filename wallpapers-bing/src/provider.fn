@@ -1,0 +1,91 @@
+package singularity.plugin.wallpapers_bing
+
+import sinty
+import sinty.i18n
+import sit.gio
+import sit.glib
+import std.format
+import std.text
+import texts
+
+fn bingChoices(
+    index String,
+    cancel Option<gio.Cancellable>,
+    done sinty.WallpaperChoicesReply
+) void {
+    discard index
+    const helper = sinty.NewWallpaperHelperProvider(
+        "singularity-wallpaper-bing")
+    var args = texts.NewList()
+    args.Append(helper.Helper + "")
+    args.Append("markets")
+    helper.Command(args, cancel, 30, false, .None,
+        fn(reply Result<String, String>) void capture(done) {
+            const data = match reply {
+                Ok(value): text.Copy(value)
+                Err(message): { done.Reject(message) return }
+            }
+            const list = sinty.WallpaperBingMarkets(data) else problem {
+                done.Reject(problem.Message)
+                return
+            }
+            match sinty.WallpaperBingCombinedView(list) {
+                Some(only): {
+                    done.SetDisplayName(i18n.Tr("Bing (Combined, All Markets)"))
+                    done.Resolve($only)
+                }
+                None: {
+                    done.SetDisplayName(i18n.Tr("Bing"))
+                    glib.Warning("wallpapers-bing",
+                        "helper did not advertise the consolidated view (got " +
+                        format.I32(list.Len()) + " raw market choices)")
+                    done.Resolve($list)
+                }
+            }
+        })
+}
+
+fn bingBrowse(
+    market String,
+    query String,
+    page i32,
+    refresh bool,
+    cancel Option<gio.Cancellable>,
+    done sinty.WallpaperBrowseReply
+) void {
+    discard query
+    discard page
+    const helper = sinty.NewWallpaperHelperProvider(
+        "singularity-wallpaper-bing")
+    var args = texts.NewList()
+    args.Append(helper.Helper + "")
+    args.Append("list")
+    args.Append(if market == sinty.WallpaperBingConsolidatedId() {
+        "--consolidated"
+    } else { market + "" })
+    helper.Command(args, cancel, 60, refresh, .None,
+        fn(reply Result<String, String>) void capture(done) {
+            const data = match reply {
+                Ok(value): text.Copy(value)
+                Err(message): { done.Reject(message) return }
+            }
+            const items = sinty.WallpaperBingItems(data) else problem {
+                done.Reject(problem.Message)
+                return
+            }
+            var result = sinty.NewWallpaperProviderResult()
+            result.Items = $items
+            done.Resolve($result)
+        })
+}
+
+fn bingProvider() sinty.WallpaperProvider {
+    sinty.NewWallpaperProvider(sinty.WallpaperBingProviderId(),
+        i18n.Tr("Bing"), false, false, bingChoices, bingBrowse,
+        fn(item sinty.WallpaperItem, cancel Option<gio.Cancellable>,
+            done sinty.WallpaperImportReply) void {
+            discard item
+            discard cancel
+            done.Reject("Bing wallpapers are already installed locally.")
+        })
+}

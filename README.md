@@ -1,14 +1,19 @@
-# Singularity Plugins
+# Sinty Plugins
 
 > [!IMPORTANT]
 > Report bugs and request features in the
-> [Singularity Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
+> [Sinty Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
 
-libpeas plugins for the Singularity Desktop shell (tray icons, clipboard
+libpeas plugins for the Sinty Desktop shell (tray icons, clipboard
 history, media controls, weather, workspaces indicator, docks and more).
 
-Each plugin builds a shared module installed under
-`lib/singularity/plugins/<name>/`.
+Each shell plugin is a Foundation workspace member. Build a module from
+the repository root with
+`foundationc build-library caffeine --kind shared -o build/caffeine`. Install the shared library and the matching `.plugin`
+file under `lib/singularity/plugins/<name>/`. The two media plugins share
+the artwork loader in `playerart/`.
+
+The previous Meson project and its Vala tests are in `legacy/`.
 
 ## Deprecated plugins
 

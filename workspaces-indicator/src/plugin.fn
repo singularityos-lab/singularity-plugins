@@ -1,0 +1,164 @@
+package singularity.plugin.workspaces_indicator
+
+import sinty.collections as col
+import sinty.plugins as plugins
+import sit
+import sit.gobject as gobject
+
+export c var wsContextAddr usize as singularity_plugin_ws_ctx = 0
+export c var wsContainerAddr usize as singularity_plugin_ws_container = 0
+export c var wsHandler u64 as singularity_plugin_ws_handler = 0
+
+fn clearChildren(box sit.Box) void {
+    while true {
+        const child = match box.GetFirstChild() {
+            Some(found): found
+            None: { break }
+        }
+        box.Remove(child)
+    }
+}
+
+fn rebuildWorkspaces() void {
+    // SAFETY: called on the SIT main loop while context and container live.
+    unsafe {
+        if wsContextAddr == 0 || wsContainerAddr == 0 return
+        const box = sit.BoxFrom(
+            pointerFromAddress<*void>(wsContainerAddr),
+            false
+        )
+        clearChildren(box)
+        const ctx = plugins.PluginContextFrom(
+            pointerFromAddress<*void>(wsContextAddr),
+            false
+        )
+        const list = ctx.Workspaces()
+        var index = 0
+        while index < list.Len() {
+            const ws = col.At(list, index)
+            const button = sit.NewButton()
+            button.AddCssClass("flat")
+            button.AddCssClass("workspace-dot-btn")
+            button.SetTooltipText(ws.Name)
+            const dot = sit.NewLabel("●")
+            dot.AddCssClass("workspace-dot")
+            if ws.Active {
+                dot.AddCssClass("workspace-dot-active")
+            }
+            button.SetChild(dot)
+            const targetIndex = ws.Index
+            discard button.ConnectClicked(
+                fn() void capture(targetIndex) {
+                    // SAFETY: wsContextAddr stays live until deactivate.
+                    unsafe {
+                        if wsContextAddr != 0 {
+                            const h = plugins.PluginContextFrom(
+                                pointerFromAddress<*void>(wsContextAddr),
+                                false
+                            )
+                            h.SwitchWorkspace(targetIndex)
+                        }
+                    }
+                }
+            )
+            box.Append(button)
+            index += 1
+        }
+    }
+}
+
+extern c fn wsActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_ws_activate {
+    discard instance
+    if isNull(context) return
+    const container = sit.NewBox(.Horizontal, 4)
+    container.AddCssClass("workspaces-indicator")
+    container.SetValign(.Center)
+    // SAFETY: SIT main loop owns plugin state until deactivate.
+    unsafe {
+        wsContextAddr = pointerAddress(gobject.Own(context, false))
+        wsContainerAddr = pointerAddress(
+            gobject.Own(container.Pointer(), false)
+        )
+        rebuildWorkspaces()
+        const ctxPtr = pointerFromAddress<*void>(wsContextAddr)
+        wsHandler = gobject.ConnectBare(
+            ctxPtr,
+            "workspaces-changed",
+            fn() void {
+                rebuildWorkspaces()
+            }
+        )
+        const ctx = plugins.PluginContextFrom(ctxPtr, false)
+        ctx.AddPanelWidget(
+            pointerFromAddress<*void>(wsContainerAddr),
+            sit.AlignValue(.Center)
+        )
+    }
+}
+
+extern c fn wsDeactivate(
+    instance *void
+) void as singularity_plugin_ws_deactivate {
+    discard instance
+    // SAFETY: SIT main loop tears down widget and disconnects handler.
+    unsafe {
+        if wsHandler != 0 && wsContextAddr != 0 {
+            gobject.Disconnect(
+                pointerFromAddress<*void>(wsContextAddr),
+                wsHandler
+            )
+            wsHandler = 0
+        }
+        if wsContainerAddr != 0 {
+            const boxPtr = pointerFromAddress<*void>(wsContainerAddr)
+            if wsContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(wsContextAddr),
+                    false
+                )
+                ctx.RemovePanelWidget(boxPtr)
+            }
+            gobject.Unref(boxPtr)
+            wsContainerAddr = 0
+        }
+        if wsContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(wsContextAddr))
+            wsContextAddr = 0
+        }
+    }
+}
+
+extern c fn wsSettingsWidget(
+    instance *void
+) *void as singularity_plugin_ws_settings {
+    discard instance
+    const label = sit.NewLabel("Shows workspace dots in the panel.")
+    gobject.Own(label.Pointer(), false)
+}
+
+extern c fn wsIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_ws_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = wsActivate
+    const deact extern c fn(*void) void = wsDeactivate
+    const settings extern c fn(*void) *void = wsSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = wsIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WorkspacesIndicatorPlugin",
+        pointerAddress(init)
+    )
+}

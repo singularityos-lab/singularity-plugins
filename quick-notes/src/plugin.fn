@@ -1,0 +1,239 @@
+package singularity.plugin.quick_notes
+
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.env
+import std.fs
+import std.text
+import texts
+import xdg
+
+export c var qnContextAddr usize as singularity_plugin_qn_ctx = 0
+export c var qnWidgetAddr usize as singularity_plugin_qn_widget = 0
+export c var qnViewAddr usize as singularity_plugin_qn_view = 0
+export c var qnLoading i32 as singularity_plugin_qn_loading = 0
+export c var qnSaveTimer u32 as singularity_plugin_qn_timer = 0
+
+fn notesDir() String {
+    const over = env.Get("SINGULARITY_NOTES_DIR") else {
+        return xdg.DataHome() + "/singularity/notes"
+    }
+    match over {
+        Some(found): {
+            if found != "" return found
+            xdg.DataHome() + "/singularity/notes"
+        }
+        None: xdg.DataHome() + "/singularity/notes"
+    }
+}
+
+fn quickNotePath() String {
+    notesDir() + "/quick-notes.md"
+}
+
+fn parseNoteBody(raw String) String {
+    if !text.StartsWith(raw, "---\n") return raw + ""
+    const rest = texts.Slice(raw, 4, text.ByteLen(raw))
+    const cut = texts.Cut(rest, "\n---\n")
+    if cut.Found return cut.After + ""
+    if text.EndsWith(rest, "\n---") return ""
+    raw + ""
+}
+
+fn serializePinnedNote(body String) String {
+    "---\npinned: true\n---\n" + body
+}
+
+fn readBufferText(editor sit.TextView) String {
+    sit.TextBufferText(editor.GetBuffer())
+}
+
+fn loadQuickNote() void {
+    // SAFETY: single-threaded SIT main loop owns editor and loading flag.
+    unsafe {
+        if qnViewAddr == 0 return
+        const editor = sit.TextViewFrom(
+            pointerFromAddress<*void>(qnViewAddr),
+            false
+        )
+        const raw = fs.ReadTextSync(quickNotePath(), 1048576) else {
+            return
+        }
+        const body = parseNoteBody(raw)
+        if readBufferText(editor) == body return
+        qnLoading = 1
+        editor.GetBuffer().SetText(body, -1)
+        qnLoading = 0
+    }
+}
+
+fn saveQuickNote() void {
+    // SAFETY: single-threaded SIT main loop owns editor pointer.
+    unsafe {
+        if qnViewAddr == 0 return
+        const editor = sit.TextViewFrom(
+            pointerFromAddress<*void>(qnViewAddr),
+            false
+        )
+        const content = readBufferText(editor)
+        const path = quickNotePath()
+        if texts.Trim(content) == "" {
+            // An empty note keeps no file; a missing one is already gone.
+            discard fs.RemoveFile(path)
+            return
+        }
+        // The folders usually exist; a real failure stops the write below.
+        discard fs.CreateDirectory(xdg.DataHome() + "/singularity")
+        // See above: an existing folder is not an error worth reporting.
+        discard fs.CreateDirectory(notesDir())
+        // The text stays in the editor and is saved again on the next edit.
+        discard fs.WriteTextAtomic(path, serializePinnedNote(content), 1048576)
+    }
+}
+
+fn scheduleQuickNoteSave() void {
+    // SAFETY: single-threaded SIT main loop schedules debounce timer.
+    unsafe {
+        if qnLoading != 0 return
+        if qnSaveTimer != 0 {
+            discard glib.SourceRemove(qnSaveTimer)
+        }
+        qnSaveTimer = glib.TimeoutAddFull(0,
+            1500,
+            fn() bool {
+                // SAFETY: single-threaded SIT main loop clears timer id.
+                unsafe {
+                    qnSaveTimer = 0
+                }
+                saveQuickNote()
+                false
+            }
+        )
+    }
+}
+
+extern c fn qnActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_qn_activate {
+    discard instance
+    if isNull(context) return
+    const sidebar = sit.NewBox(.Vertical, 8)
+    sidebar.AddCssClass("quick-notes-widget")
+    sidebar.SetMarginBottom(12)
+    const header = sit.NewBox(.Horizontal, 8)
+    const icon = sit.NewImageFromIconName("accessories-text-editor-symbolic")
+    icon.SetPixelSize(16)
+    header.Append(icon)
+    const title = sit.NewLabel(i18n.Tr("Quick Notes"))
+    title.AddCssClass("caption-heading")
+    title.SetHalign(.Start)
+    title.SetHexpand(true)
+    header.Append(title)
+    sidebar.Append(header)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetSizeRequest(-1, 160)
+    scroll.SetVexpand(false)
+    const editor = sit.NewTextView()
+    editor.AddCssClass("card")
+    editor.SetWrapMode(.WordChar)
+    editor.SetLeftMargin(8)
+    editor.SetRightMargin(8)
+    editor.SetTopMargin(8)
+    editor.SetBottomMargin(8)
+    scroll.SetChild(editor)
+    sidebar.Append(scroll)
+    // SAFETY: single-threaded SIT main loop owns widgets and handlers.
+    unsafe {
+        qnContextAddr = pointerAddress(gobject.Own(context, false))
+        qnWidgetAddr = pointerAddress(gobject.Own(sidebar.Pointer(), false))
+        qnViewAddr = pointerAddress(gobject.Own(editor.Pointer(), false))
+        loadQuickNote()
+        discard gobject.ConnectBare(
+            editor.GetBuffer().Pointer(),
+            "changed",
+            fn() void {
+                scheduleQuickNoteSave()
+            }
+        )
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddSidebarWidget(pointerFromAddress<*void>(qnWidgetAddr))
+    }
+}
+
+extern c fn qnDeactivate(
+    instance *void
+) void as singularity_plugin_qn_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop flushes pending save and unrefs.
+    unsafe {
+        if qnSaveTimer != 0 {
+            discard glib.SourceRemove(qnSaveTimer)
+            qnSaveTimer = 0
+            saveQuickNote()
+        }
+        if qnWidgetAddr != 0 {
+            const wPtr = pointerFromAddress<*void>(qnWidgetAddr)
+            if qnContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(qnContextAddr),
+                    false
+                )
+                ctx.RemoveSidebarWidget(wPtr)
+            }
+            gobject.Unref(wPtr)
+            qnWidgetAddr = 0
+        }
+        if qnViewAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(qnViewAddr))
+            qnViewAddr = 0
+        }
+        if qnContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(qnContextAddr))
+            qnContextAddr = 0
+        }
+    }
+}
+
+extern c fn qnSettingsWidget(
+    instance *void
+) *void as singularity_plugin_qn_settings {
+    discard instance
+    const lbl = sit.NewLabel(
+        i18n.Tr("Saved automatically as a pinned note in Notes.")
+    )
+    lbl.SetMarginTop(12)
+    lbl.SetMarginBottom(12)
+    lbl.SetMarginStart(12)
+    lbl.SetMarginEnd(12)
+    lbl.SetWrap(true)
+    lbl.SetHalign(.Start)
+    gobject.Own(lbl.Pointer(), false)
+}
+
+extern c fn qnIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_qn_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = qnActivate
+    const deact extern c fn(*void) void = qnDeactivate
+    const settings extern c fn(*void) *void = qnSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = qnIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "QuickNotesPlugin",
+        pointerAddress(init)
+    )
+}

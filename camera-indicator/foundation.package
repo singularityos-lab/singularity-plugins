@@ -1,0 +1,19 @@
+format foundation.package/v1
+name singularity.plugin.camera_indicator
+version 0.1.0
+language 1
+fcs strict
+native_library c
+native_name camera-indicator
+target linux
+source src
+dependency sinty ^0.1.32 registry foundation
+dependency sinty.collections ^0.1.0 registry foundation
+dependency sinty.i18n ^0.1.6 registry foundation
+dependency sinty.plugins ^0.2.6 registry foundation
+dependency sinty.system ^0.1.11 registry foundation
+dependency sit ^0.1.8 registry foundation
+dependency sit.gio ^0.1.16 registry foundation
+dependency sit.glib ^0.1.15 registry foundation
+dependency sit.gobject ^0.1.5 registry foundation
+dependency texts ^0.1.13 registry foundation

@@ -1,0 +1,592 @@
+package singularity.plugin.colorpicker
+
+import sinty
+import sinty.i18n as i18n
+import sinty.json as json
+import sinty.plugins as plugins
+import sit
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import std.json as tree
+import std.path
+import std.text
+import texts
+
+fn appId() String { "dev.sinty.colorpicker" }
+
+fn historyLimit() i32 { 50 }
+
+fn pickerXml() String {
+    "<node><interface name=\"dev.sinty.colorpicker.Picker\">" +
+        "<method name=\"Pick\"/></interface></node>"
+}
+
+fn tr(message String) String {
+    i18n.TrIn("singularity-colorpicker", message)
+}
+
+fn historyPath() String {
+    path.Join(glib.GetUserDataDir(), "singularity/colorpicker/history.json")
+}
+
+fn storedHex(color sinty.Color) String {
+    sinty.ColorHexWith(color, color.Alpha < 1.0, false)
+}
+
+fn sameColor(left sinty.Color, right sinty.Color) bool {
+    sinty.ColorHexWith(left, true, false) == sinty.ColorHexWith(right, true,
+        false)
+}
+
+fn historyItems(owner *void) texts.List {
+    const joined = sinty.ObjectText(owner, "history")
+    if joined == "" return texts.NewList()
+    texts.Split(joined, 32)
+}
+
+fn joinItems(items texts.List) String {
+    texts.Join(items, " ")
+}
+
+fn historyColor(items texts.List, index i32) sinty.Color {
+    match sinty.ColorFromHex(items.At(index)) {
+        Some(color): color
+        None: sinty.Rgba(0.0, 0.0, 0.0, 1.0)
+    }
+}
+
+fn historyFrom($value tree.Value) String {
+    var items = texts.NewList()
+    match value {
+        Array(found): {
+            var list = $found
+            var reading = true
+            while reading {
+                match list.PopFront() {
+                    Some(item): {
+                        match json.TextOf(item) {
+                            Some(hex): {
+                                match sinty.ColorFromHex(hex) {
+                                    Some(color): {
+                                        if items.Len() < historyLimit() {
+                                            items.Append(storedHex(color))
+                                        }
+                                    }
+                                    None: {}
+                                }
+                            }
+                            None: {}
+                        }
+                    }
+                    None: {
+                        reading = false
+                    }
+                }
+            }
+        }
+        _: {}
+    }
+    joinItems(items)
+}
+
+fn readHistory() String {
+    const source = sinty.ReadTextFile(historyPath())
+    if source == "" return ""
+    const parsed = tree.Parse(source) else { return "" }
+    historyFrom($parsed)
+}
+
+fn historyChanged(owner *void) void {
+    updateTile(owner)
+    sinty.EmitObjectEvent(owner, "history-changed")
+}
+
+fn reloadHistory(owner *void) void {
+    const before = sinty.ObjectText(owner, "history")
+    const after = readHistory()
+    if after == before return
+    sinty.SetObjectText(owner, "history", after)
+    historyChanged(owner)
+}
+
+fn saveHistory(items texts.List) void {
+    var writer = json.NewWriter(true)
+    writer.BeginArray()
+    var index = 0
+    while index < items.Len() {
+        writer.AddStringValue(items.At(index))
+        index += 1
+    }
+    writer.EndArray()
+    const target = historyPath()
+    discard sinty.MakePrivateFolder(path.Parent(target))
+    if !sinty.WriteTextFile(target, writer.Text()) {
+        glib.Warning("colorpicker plugin", "cannot write " + target)
+    }
+}
+
+fn addToHistory(owner *void, color sinty.Color) void {
+    const items = historyItems(owner)
+    var next = texts.NewList()
+    next.Append(storedHex(color))
+    var index = 0
+    while index < items.Len() {
+        if !sameColor(historyColor(items, index), color) &&
+            next.Len() < historyLimit() {
+            next.Append(items.At(index))
+        }
+        index += 1
+    }
+    sinty.SetObjectText(owner, "history", joinItems(next))
+    saveHistory(next)
+    historyChanged(owner)
+}
+
+fn settingsOf(owner *void) Option<gio.Settings> {
+    const pointer = sinty.ObjectPointer(owner, "settings")
+    if isNull(pointer) return .None
+    .Some(gio.SettingsFrom(pointer, false))
+}
+
+fn copyFormat(owner *void) sinty.ColorFormat {
+    match settingsOf(owner) {
+        Some(settings): sinty.ColorFormatFromId(settings.GetString(
+            "copy-format"))
+        None: .Hex
+    }
+}
+
+fn formatColor(owner *void, color sinty.Color) String {
+    sinty.FormatColor(color, copyFormat(owner), false)
+}
+
+fn copyColor(owner *void, color sinty.Color) void {
+    sinty.CopyTextToDisplay(formatColor(owner, color))
+    addToHistory(owner, color)
+}
+
+fn notify(owner *void, title String, body String) void {
+    const context = sinty.ObjectPointer(owner, "context")
+    if isNull(context) return
+    plugins.PluginContextFrom(context, false).NotifyWith("colorpicker-pick",
+        title, body, appId())
+}
+
+fn pickFailure(outcome sinty.ColorPickOutcome, detail String) String {
+    match outcome {
+        Unsupported: tr(
+            "The desktop portal on this system does not support picking colors."
+        )
+        Refused: tr("The desktop portal failed to pick a color.")
+        Missing: tr("The desktop portal did not return a color.")
+        Invalid: tr("The desktop portal returned an invalid color.")
+        _: text.Copy(detail)
+    }
+}
+
+fn setTileActive(owner *void, active bool) void {
+    const tile = sinty.ObjectPointer(owner, "tile")
+    if isNull(tile) return
+    plugins.QuickTileSetActive(tile, active)
+}
+
+fn pick(owner *void) void {
+    if sinty.ObjectText(owner, "picking") == "1" return
+    sinty.SetObjectText(owner, "picking", "1")
+    setTileActive(owner, true)
+    discard gobject.Ref(owner)
+    sinty.NewPortalRequest().PickColorOutcome(
+        fn(result sinty.ColorPick) void capture(owner) {
+            sinty.SetObjectText(owner, "picking", "")
+            setTileActive(owner, false)
+            match result.Outcome {
+                Picked: {
+                    copyColor(owner, result.Color)
+                    notify(owner, tr("Color Copied"),
+                        formatColor(owner, result.Color))
+                }
+                Cancelled: {}
+                _: notify(owner, tr("Can't Pick a Color"),
+                    pickFailure(result.Outcome, result.Detail))
+            }
+            gobject.Unref(owner)
+        }
+    )
+}
+
+fn openApp() void {
+    if !sinty.DesktopAppInstalled(appId()) return
+    const problem = sinty.LaunchDesktopApp(appId())
+    if problem != "" {
+        glib.Warning("colorpicker plugin", problem)
+    }
+}
+
+fn updateTile(owner *void) void {
+    const tile = sinty.ObjectPointer(owner, "tile")
+    if isNull(tile) return
+    const items = historyItems(owner)
+    if items.Len() == 0 {
+        plugins.QuickTileSetSubtitle(tile, "")
+        return
+    }
+    plugins.QuickTileSetSubtitle(tile, formatColor(owner,
+        historyColor(items, 0)))
+}
+
+fn removePanelButton(owner *void) void {
+    const button = sinty.ObjectPointer(owner, "panel-button")
+    if isNull(button) return
+    const context = sinty.ObjectPointer(owner, "context")
+    if !isNull(context) {
+        plugins.PluginContextFrom(context, false).RemovePanelWidget(button)
+    }
+    sinty.ForgetObjectData(owner, "panel-button")
+}
+
+fn updatePanelButton(owner *void) void {
+    var wanted = false
+    match settingsOf(owner) {
+        Some(settings): {
+            wanted = settings.GetBoolean("panel-button")
+        }
+        None: {}
+    }
+    const present = !isNull(sinty.ObjectPointer(owner, "panel-button"))
+    if !wanted {
+        if present { removePanelButton(owner) }
+        return
+    }
+    if present return
+    const context = sinty.ObjectPointer(owner, "context")
+    if isNull(context) return
+    const button = sit.NewButtonFromIconName("color-select-symbolic")
+    button.AddCssClass("flat")
+    button.AddCssClass("panel-button")
+    button.SetTooltipText(tr("Pick a Color"))
+    discard button.ConnectClicked(fn() void capture(owner) { pick(owner) })
+    sinty.SetObjectReference(owner, "panel-button", button.Pointer())
+    plugins.PluginContextFrom(context, false).AddPanelWidget(button.Pointer(),
+        sit.AlignValue(.End))
+}
+
+fn clearGrid(grid sit.FlowBox) void {
+    var running = true
+    while running {
+        match grid.GetFirstChild() {
+            Some(child): grid.Remove(child)
+            None: {
+                running = false
+            }
+        }
+    }
+}
+
+fn showCopied(holder *void, owner *void, value String) void {
+    const label = sit.LabelFrom(sinty.ObjectPointer(holder, "copied"), false)
+    label.SetLabel(i18n.Fill1(tr("Copied %s"), value))
+    const previous = sinty.ObjectNumber(holder, "copied-timer", 0.0)
+    if previous > 0.0 {
+        discard glib.SourceRemove(sinty.RoundToUnsigned(previous))
+    }
+    const source = glib.TimeoutAddFull(0, 3000, fn() bool capture(holder) {
+        sinty.SetObjectNumber(holder, "copied-timer", 0.0)
+        sit.LabelFrom(sinty.ObjectPointer(holder, "copied"), false).SetLabel(
+            tr("Click a color to copy it"))
+        false
+    })
+    sinty.SetObjectNumber(holder, "copied-timer", sinty.FloatOfUnsigned(source))
+    discard owner
+}
+
+fn swatchButton(holder *void, owner *void, color sinty.Color) sit.Button {
+    const swatch = sinty.NewColorSwatch(30, 30, 8.0)
+    swatch.SetColor(color)
+    const button = sit.NewButton()
+    button.SetChild(swatch.Widget)
+    button.AddCssClass("flat")
+    button.SetTooltipText(formatColor(owner, color))
+    const hex = storedHex(color)
+    discard button.ConnectClicked(fn() void capture(holder, owner, $hex) {
+        match sinty.ColorFromHex(hex) {
+            Some(picked): {
+                copyColor(owner, picked)
+                showCopied(holder, owner, formatColor(owner, picked))
+            }
+            None: {}
+        }
+    })
+    button
+}
+
+fn fillRecent(holder *void, owner *void) void {
+    const grid = sit.FlowBoxFrom(sinty.ObjectPointer(holder, "grid"), false)
+    clearGrid(grid)
+    const items = historyItems(owner)
+    const rows = sinty.TruncateToInt(sinty.ObjectNumber(holder, "rows", 1.0))
+    var limit = items.Len()
+    if limit > rows * 6 {
+        limit = rows * 6
+    }
+    var index = 0
+    while index < limit {
+        grid.Append(swatchButton(holder, owner, historyColor(items, index)))
+        index += 1
+    }
+    grid.SetVisible(limit > 0)
+    sit.LabelFrom(sinty.ObjectPointer(holder, "empty"), false).SetVisible(
+        limit == 0)
+    if sinty.ObjectNumber(holder, "copied-timer", 0.0) > 0.0 return
+    const copied = sit.LabelFrom(sinty.ObjectPointer(holder, "copied"), false)
+    if limit > 0 {
+        copied.SetLabel(tr("Click a color to copy it"))
+        return
+    }
+    copied.SetLabel("")
+}
+
+fn buildRecent(owner *void, rows i32, page bool) *void {
+    const box = sit.NewBox(.Vertical, 6)
+    box.SetHexpand(true)
+    box.SetVexpand(true)
+    if page {
+        box.SetMarginStart(12)
+        box.SetMarginEnd(12)
+    } else {
+        box.AddCssClass("overview-widget-card")
+        box.SetOverflow(.Hidden)
+        const title = sit.NewLabel(tr("Recent Colors"))
+        title.AddCssClass("title-4")
+        title.SetHalign(.Start)
+        title.SetMarginStart(12)
+        title.SetMarginTop(8)
+        box.Append(title)
+    }
+    const holder = box.Pointer()
+
+    const grid = sit.NewFlowBox()
+    grid.SetSelectionMode(.None)
+    grid.SetHomogeneous(true)
+    grid.SetMinChildrenPerLine(6)
+    grid.SetMaxChildrenPerLine(6)
+    grid.SetColumnSpacing(6)
+    grid.SetRowSpacing(6)
+    grid.SetMarginStart(12)
+    grid.SetMarginEnd(12)
+    grid.SetValign(.Center)
+    grid.SetVexpand(true)
+    box.Append(grid)
+
+    const empty = sit.NewLabel(tr("No colors picked"))
+    empty.AddCssClass("dim-label")
+    empty.SetWrap(true)
+    empty.SetJustify(.Center)
+    empty.SetVexpand(true)
+    box.Append(empty)
+
+    const copied = sit.NewLabel("")
+    copied.AddCssClass("caption")
+    copied.AddCssClass("dim-label")
+    copied.SetHalign(.Start)
+    copied.SetMarginStart(12)
+    copied.SetMarginBottom(8)
+    box.Append(copied)
+
+    if page {
+        const open = sit.NewButtonWithLabel(tr("Open Color Picker"))
+        open.SetHalign(.Center)
+        open.SetMarginTop(6)
+        discard open.ConnectClicked(fn() void { openApp() })
+        box.Append(open)
+    }
+
+    sinty.SetObjectPointer(holder, "grid", grid.Pointer())
+    sinty.SetObjectPointer(holder, "empty", empty.Pointer())
+    sinty.SetObjectPointer(holder, "copied", copied.Pointer())
+    sinty.SetObjectNumber(holder, "rows", f64.From(rows))
+    const handler = sinty.ConnectObjectEvent(owner, "history-changed",
+        fn() void capture(holder, owner) { fillRecent(holder, owner) })
+    discard gobject.Ref(owner)
+    discard box.ConnectDestroy(fn() void capture(holder, owner, handler) {
+        sinty.DisconnectObjectEvent(owner, "history-changed", handler)
+        const timer = sinty.ObjectNumber(holder, "copied-timer", 0.0)
+        if timer > 0.0 {
+            discard glib.SourceRemove(sinty.RoundToUnsigned(timer))
+            sinty.SetObjectNumber(holder, "copied-timer", 0.0)
+        }
+        gobject.Unref(owner)
+    })
+    fillRecent(holder, owner)
+    gobject.Own(box.Pointer(), false)
+}
+
+fn exportPicker(owner *void) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    const exported = bus.Export("/dev/sinty/colorpicker/Picker", pickerXml(),
+        "dev.sinty.colorpicker.Picker",
+        fn(call sinty.Invocation, parameters sinty.Variant) void capture(
+            owner
+        ) {
+            discard parameters
+            if call.Method == "Pick" {
+                pick(owner)
+                call.ReturnEmpty()
+                return
+            }
+            call.Fail(sinty.BusErrorUnknownMethod(),
+                "no such method " + call.Method)
+        }
+    )
+    match exported {
+        Ok(found): {
+            var export = $found
+            export.KeepOn(owner, "picker-export")
+        }
+        Err(problem): glib.Warning("colorpicker plugin", problem)
+    }
+}
+
+fn activate(owner *void, context *void) void {
+    sinty.ForgetObjectData(owner, "closed")
+    i18n.BindDomain("singularity-colorpicker", i18n.ProgramLocaleDirectory())
+    sinty.SetObjectReference(owner, "context", context)
+    match sinty.SafeSettings(appId()) {
+        Some(settings): {
+            sinty.SetObjectReference(owner, "settings", settings.Pointer())
+            discard sinty.WatchSetting(settings, "panel-button",
+                fn() void capture(owner) { updatePanelButton(owner) })
+            discard sinty.WatchSetting(settings, "copy-format",
+                fn() void capture(owner) { updateTile(owner) })
+        }
+        None: {}
+    }
+    sinty.SetObjectText(owner, "history", readHistory())
+    discard sinty.MakePrivateFolder(path.Parent(historyPath()))
+    discard sinty.WatchPathOn(owner, "history-watch", historyPath(), false,
+        fn(name String, other String, event sinty.FileEvent) void capture(
+            owner
+        ) {
+            discard name
+            discard other
+            match event {
+                ChangesDone: reloadHistory(owner)
+                Created: reloadHistory(owner)
+                Deleted: reloadHistory(owner)
+                _: {}
+            }
+        }
+    )
+
+    const tile = plugins.NewQuickTile("dev.sinty.colorpicker.pick",
+        tr("Pick a Color"), "color-select-symbolic")
+    plugins.QuickTileSetToggleable(tile, false)
+    plugins.QuickTileSetDetailTitle(tile, tr("Recent Colors"))
+    sinty.SetObjectReference(owner, "tile", tile)
+    gobject.Unref(tile)
+    discard plugins.QuickTileConnectClicked(tile, fn() void capture(owner) {
+        pick(owner)
+    })
+    plugins.QuickTileSetDetailPage(tile, fn() *void capture(owner) {
+        buildRecent(owner, 2, true)
+    })
+    updateTile(owner)
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.AddQuickTile(tile)
+
+    const provider = plugins.NewOverviewWidgetProvider("colorpicker.recent",
+        appId(), tr("Recent Colors"), "color-select-symbolic",
+        fn(request plugins.OverviewWidgetRequest) *void capture(owner) {
+            buildRecent(owner, request.Size.H, false)
+        }
+    )
+    plugins.OverviewWidgetProviderAddSize(provider, 2, 1)
+    plugins.OverviewWidgetProviderAddSize(provider, 2, 2)
+    sinty.SetObjectReference(owner, "provider", provider)
+    gobject.Unref(provider)
+    ctx.AddOverviewWidget(provider)
+
+    updatePanelButton(owner)
+    exportPicker(owner)
+}
+
+fn deactivate(owner *void) void {
+    sinty.SetObjectText(owner, "closed", "yes")
+    sinty.ForgetObjectData(owner, "picker-export")
+    sinty.ForgetWatch(owner, "history-watch")
+    removePanelButton(owner)
+    sinty.ForgetObjectData(owner, "settings")
+    const context = sinty.ObjectPointer(owner, "context")
+    if isNull(context) return
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.RemoveQuickTile(sinty.ObjectPointer(owner, "tile"))
+    ctx.RemoveOverviewWidget(sinty.ObjectPointer(owner, "provider"))
+}
+
+fn settingsWidget(owner *void) *void {
+    const settings = match settingsOf(owner) {
+        Some(found): found
+        None: {
+            // SAFETY: null tells the shell the plugin has no settings page.
+            unsafe {
+                return null<*void>()
+            }
+        }
+    }
+    const list = sit.NewListBox()
+    list.SetSelectionMode(.None)
+    list.AddCssClass("preferences-list")
+    const row = sinty.NewSwitchRow(tr("Button in the Top Bar"),
+        tr("Pick a color from the top bar of the desktop"),
+        settings.GetBoolean("panel-button"))
+    gio.BindSetting(settings, "panel-button", row.Switch.Pointer(), "active",
+        .Default)
+    list.Append(row.Action.Row)
+    gobject.Own(list.Pointer(), false)
+}
+
+extern c fn pickerActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_colorpicker_activate {
+    activate(instance, context)
+}
+
+extern c fn pickerDeactivate(
+    instance *void
+) void as singularity_plugin_colorpicker_deactivate {
+    deactivate(instance)
+}
+
+extern c fn pickerSettingsWidget(
+    instance *void
+) *void as singularity_plugin_colorpicker_settings {
+    settingsWidget(instance)
+}
+
+extern c fn pickerIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_colorpicker_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = pickerActivate
+    const deact extern c fn(*void) void = pickerDeactivate
+    const settings extern c fn(*void) *void = pickerSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = pickerIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "ColorPickerPlugin",
+        pointerAddress(init)
+    )
+}

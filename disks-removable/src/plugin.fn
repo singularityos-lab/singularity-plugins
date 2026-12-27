@@ -1,0 +1,383 @@
+package singularity.plugin.disks_removable
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sinty.services as services
+import sit
+import sit.gio as gio
+import sit.glib as glib
+import sit.gobject as gobject
+import sit.pango as pango
+import std.format
+import std.text
+
+fn tr(message String) String {
+    i18n.TrIn("singularity-disks", message)
+}
+
+fn openDisks() void {
+    const problem = sinty.LaunchDesktopApp("dev.sinty.disks")
+    if problem != "" { glib.Warning("disks", problem) }
+}
+
+fn openFolder(path String) void {
+    const uri = gio.FileUri(gio.FileNewForPath(path))
+    match gio.LaunchDefaultForUri(uri, gio.NewAppLaunchContext()) {
+        Ok(_): {}
+        Err(problem): glib.Warning("disks", problem.Message)
+    }
+}
+
+fn mediumTitle(medium services.RemovableMedium) String {
+    if medium.Title != "" return text.Copy(medium.Title)
+    tr("Removable Drive")
+}
+
+fn mediumDetail(medium services.RemovableMedium) String {
+    match medium.Problem {
+        Busy: { return tr("In use, close the files on it first") }
+        NotAuthorized: { return tr("Not allowed") }
+        Failed: { return tr("Could not eject") }
+        None: {}
+    }
+    if medium.Busy return tr("Ejecting…")
+    if medium.HasUsage {
+        return i18n.Fill2(tr("%s free of %s"), glib.FormatSize(medium.Free),
+            glib.FormatSize(medium.Size))
+    }
+    if medium.Size > 0 {
+        return i18n.Fill1(tr("%s, not mounted"), glib.FormatSize(medium.Size))
+    }
+    tr("Not mounted")
+}
+
+fn ejectButton(medium services.RemovableMedium) sit.Button {
+    const eject = sinty.NewCircularButton("media-eject-symbolic", tr("Eject"),
+        16)
+    eject.Button.SetValign(.Center)
+    eject.Button.SetSensitive(!medium.Busy)
+    const drive = text.Copy(medium.Drive)
+    eject.OnClicked(fn() void capture($drive) {
+        services.RemovableMonitorDefault().Eject(drive)
+    })
+    sit.ButtonFrom(eject.Button.Pointer(), false)
+}
+
+fn indicatorButton(owner *void) sit.MenuButton {
+    sit.MenuButtonFrom(sinty.ObjectPointer(owner, "menu-button"), false)
+}
+
+fn addIndicatorRow(owner *void, medium services.RemovableMedium) void {
+    const row = sinty.NewActionRow(mediumTitle(medium), mediumDetail(medium))
+    row.SetIconName(medium.SymbolicIcon)
+    row.AddSuffix(ejectButton(medium))
+    if medium.Mounted() {
+        const point = text.Copy(medium.MountPoint)
+        row.OnActivated(fn() void capture(owner, $point) {
+            indicatorButton(owner).Popdown()
+            openFolder(point)
+        })
+    }
+    sinty.PreferencesGroupFrom(sinty.ObjectPointer(owner,
+        "group")).AddRow(row.Row)
+}
+
+fn rebuildIndicator(owner *void) void {
+    const monitor = services.RemovableMonitorDefault()
+    sit.WidgetFrom(sinty.ObjectPointer(owner, "indicator"),
+        false).SetVisible(monitor.AnyMounted())
+    sinty.PreferencesGroupFrom(sinty.ObjectPointer(owner, "group")).Clear()
+    const media = monitor.Media()
+    media.Each(fn(position i32, medium services.RemovableMedium) void
+        capture(owner) {
+        discard position
+        addIndicatorRow(owner, medium)
+    })
+    if media.Len() == 0 { indicatorButton(owner).Popdown() }
+}
+
+fn buildIndicator(owner *void) void {
+    const box = sit.NewBox(.Horizontal, 0)
+    box.SetValign(.Center)
+    const button = sit.NewMenuButton()
+    button.AddCssClass("flat")
+    button.AddCssClass("panel-button")
+    button.SetIconName("media-eject-symbolic")
+    button.SetTooltipText(tr("Removable Media"))
+    box.Append(button)
+    const content = sit.NewBox(.Vertical, 6)
+    content.SetMarginTop(6)
+    content.SetMarginBottom(6)
+    content.SetMarginStart(6)
+    content.SetMarginEnd(6)
+    content.SetSizeRequest(320, -1)
+    const group = sinty.NewPreferencesGroup(tr("Removable Media"))
+    content.Append(group.Root)
+    const open = sit.NewButtonWithLabel(tr("Open Disks"))
+    open.SetHalign(.End)
+    discard open.ConnectClicked(fn() void capture(owner) {
+        indicatorButton(owner).Popdown()
+        openDisks()
+    })
+    content.Append(open)
+    const popover = sit.NewPopover()
+    popover.SetChild(content)
+    button.SetPopover(popover)
+    sinty.SetObjectReference(owner, "indicator", box.Pointer())
+    sinty.SetObjectPointer(owner, "menu-button", button.Pointer())
+    sinty.SetObjectPointer(owner, "group", group.Root.Pointer())
+    const handler = services.RemovableMonitorDefault().OnChanged(
+        fn() void capture(owner) { rebuildIndicator(owner) })
+    sinty.SetObjectNumber(owner, "indicator-handler",
+        sinty.FloatOfInt(handler))
+    rebuildIndicator(owner)
+}
+
+fn ensureStyle() void {
+    if sinty.ObjectHas(sinty.MainState(), "disks-removable-style") return
+    sinty.SetObjectText(sinty.MainState(), "disks-removable-style", "yes")
+    sinty.LoadCss(
+        ".overview-removable {\n" +
+        "    padding: 12px 14px;\n" +
+        "    border-radius: 20px;\n" +
+        "    background: alpha(@window_bg_color, 0.30);\n" +
+        "    border: 1px solid alpha(@window_fg_color, 0.08);\n" +
+        "}\n\n" +
+        ".overview-removable-card {\n" +
+        "    padding: 8px 10px;\n" +
+        "    border-radius: 12px;\n" +
+        "    background: alpha(@window_fg_color, 0.04);\n" +
+        "}\n")
+}
+
+fn insideButton(row *void, target *void) bool {
+    var current = target
+    while !isNull(current) && current != row {
+        if gobject.InstanceIsA(current, sit.ButtonType()) return true
+        current = match sit.WidgetFrom(current, false).GetParent() {
+            Some(parent): parent.Pointer()
+            None: sinty.NullObjectPointer()
+        }
+    }
+    false
+}
+
+fn overviewRow(medium services.RemovableMedium) sit.Box {
+    const row = sit.NewBox(.Horizontal, 10)
+    row.AddCssClass("overview-removable-card")
+    const icon = sit.NewImageFromIconName(medium.IconName)
+    icon.SetPixelSize(32)
+    icon.SetValign(.Center)
+    row.Append(icon)
+    const labels = sit.NewBox(.Vertical, 3)
+    labels.SetHexpand(true)
+    labels.SetValign(.Center)
+    const name = sit.NewLabel(mediumTitle(medium))
+    name.AddCssClass("heading")
+    name.SetHalign(.Start)
+    name.SetEllipsize(pango.EllipsizeMode.End)
+    labels.Append(name)
+    const detail = sit.NewLabel(mediumDetail(medium))
+    detail.AddCssClass("caption")
+    detail.AddCssClass("dim-label")
+    detail.SetHalign(.Start)
+    detail.SetEllipsize(pango.EllipsizeMode.End)
+    labels.Append(detail)
+    if medium.HasUsage {
+        const bar = sit.NewLevelBarForInterval(0.0, 1.0)
+        bar.SetValue(medium.UsedFraction())
+        bar.AddOffsetValue("low", 0.8)
+        bar.AddOffsetValue("high", 0.9)
+        bar.AddOffsetValue("full", 1.0)
+        labels.Append(bar)
+    }
+    row.Append(labels)
+    row.Append(ejectButton(medium))
+    if medium.Mounted() {
+        const point = text.Copy(medium.MountPoint)
+        const card = row.Pointer()
+        const click = sit.NewGestureClick()
+        discard click.ConnectReleased(fn(count i32, x f64, y f64) void
+            capture(card, $point) {
+            discard count
+            const picked = match sit.WidgetFrom(card, false).Pick(x, y,
+                sit.PickFlagsDefault()) {
+                Some(found): found.Pointer()
+                None: sinty.NullObjectPointer()
+            }
+            if insideButton(card, picked) return
+            openFolder(point)
+        })
+        row.AddController(click)
+        row.SetCursorFromName("pointer")
+    }
+    row
+}
+
+fn rebuildOverview(root *void) void {
+    const list = sit.BoxFrom(sinty.ObjectPointer(root, "list"), false)
+    while true {
+        match list.GetFirstChild() {
+            Some(child): list.Remove(child)
+            None: { break }
+        }
+    }
+    const limit = sinty.TruncateToInt(sinty.ObjectNumber(root, "limit", 1.0))
+    const media = services.RemovableMonitorDefault().Media()
+    var shown = 0
+    media.Each(fn(position i32, medium services.RemovableMedium) void
+        capture(list, limit, &shown) {
+        discard position
+        if shown >= limit return
+        list.Append(overviewRow(medium))
+        shown += 1
+    })
+    const hidden = media.Len() - shown
+    const more = sit.LabelFrom(sinty.ObjectPointer(root, "more"), false)
+    var caption = ""
+    if hidden > 0 {
+        caption = i18n.Fill1(i18n.TrNIn("singularity-disks", "%d more",
+            "%d more", hidden), format.I32(hidden))
+    }
+    more.SetLabel(caption)
+    more.SetVisible(hidden > 0)
+    sit.WidgetFrom(sinty.ObjectPointer(root, "empty"),
+        false).SetVisible(media.Len() == 0)
+    list.SetVisible(media.Len() > 0)
+}
+
+fn buildOverview(height i32) *void {
+    ensureStyle()
+    const root = sit.NewBox(.Vertical, 8)
+    root.AddCssClass("overview-removable")
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    const pointer = root.Pointer()
+    var limit = 1
+    if height >= 2 { limit = 3 }
+    sinty.SetObjectNumber(pointer, "limit", sinty.FloatOfInt(limit))
+    const title = sit.NewLabel(tr("Removable Media"))
+    title.AddCssClass("caption-heading")
+    title.SetOpacity(0.7)
+    title.SetHalign(.Start)
+    root.Append(title)
+    const list = sit.NewBox(.Vertical, 6)
+    list.SetVexpand(true)
+    root.Append(list)
+    const empty = sit.NewBox(.Vertical, 6)
+    empty.SetValign(.Center)
+    empty.SetVexpand(true)
+    const icon = sit.NewImageFromIconName("drive-removable-media")
+    if height >= 2 { icon.SetPixelSize(48) } else { icon.SetPixelSize(32) }
+    icon.SetOpacity(0.5)
+    empty.Append(icon)
+    const none = sit.NewLabel(tr("No removable media"))
+    none.AddCssClass("dim-label")
+    empty.Append(none)
+    root.Append(empty)
+    const more = sit.NewLabel("")
+    more.AddCssClass("caption")
+    more.AddCssClass("dim-label")
+    more.SetHalign(.Start)
+    root.Append(more)
+    sinty.SetObjectPointer(pointer, "list", list.Pointer())
+    sinty.SetObjectPointer(pointer, "empty", empty.Pointer())
+    sinty.SetObjectPointer(pointer, "more", more.Pointer())
+    const monitor = services.RemovableMonitorDefault()
+    const handler = monitor.OnChanged(fn() void capture(pointer) {
+        rebuildOverview(pointer)
+    })
+    discard gobject.ConnectBare(pointer, "destroy",
+        fn() void capture(handler) {
+        services.RemovableMonitorDefault().Disconnect(handler)
+    })
+    rebuildOverview(pointer)
+    gobject.Own(pointer, false)
+}
+
+fn activate(owner *void, context *void) void {
+    i18n.BindDomain("singularity-disks", i18n.ProgramLocaleDirectory())
+    sinty.SetObjectReference(owner, "context", context)
+    buildIndicator(owner)
+    const provider = plugins.NewOverviewWidgetProvider("disks.removable",
+        "dev.sinty.disks", tr("Removable Media"),
+        "drive-removable-media-symbolic",
+        fn(request plugins.OverviewWidgetRequest) *void {
+            buildOverview(request.Size.H)
+        })
+    plugins.OverviewWidgetProviderAddSize(provider, 2, 1)
+    plugins.OverviewWidgetProviderAddSize(provider, 2, 2)
+    sinty.SetObjectReference(owner, "provider", provider)
+    gobject.Unref(provider)
+    const ctx = plugins.PluginContextFrom(context, false)
+    ctx.AddPanelWidget(sinty.ObjectPointer(owner, "indicator"),
+        sit.AlignValue(.End))
+    ctx.AddOverviewWidget(provider)
+}
+
+fn deactivate(owner *void) void {
+    const handler = sinty.TruncateToInt(sinty.ObjectNumber(owner,
+        "indicator-handler", 0.0))
+    if handler != 0 { services.RemovableMonitorDefault().Disconnect(handler) }
+    sinty.SetObjectNumber(owner, "indicator-handler", 0.0)
+    const context = sinty.ObjectPointer(owner, "context")
+    if isNull(context) return
+    const ctx = plugins.PluginContextFrom(context, false)
+    const indicator = sinty.ObjectPointer(owner, "indicator")
+    if !isNull(indicator) { ctx.RemovePanelWidget(indicator) }
+    const provider = sinty.ObjectPointer(owner, "provider")
+    if !isNull(provider) { ctx.RemoveOverviewWidget(provider) }
+    sinty.ForgetObjectData(owner, "indicator")
+    sinty.ForgetObjectData(owner, "provider")
+    sinty.ForgetObjectData(owner, "menu-button")
+    sinty.ForgetObjectData(owner, "group")
+}
+
+extern c fn removableActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_disks_removable_activate {
+    activate(instance, context)
+}
+
+extern c fn removableDeactivate(
+    instance *void
+) void as singularity_plugin_disks_removable_deactivate {
+    deactivate(instance)
+}
+
+extern c fn removableSettingsWidget(
+    instance *void
+) *void as singularity_plugin_disks_removable_settings {
+    discard instance
+    // SAFETY: null tells the shell the plugin has no settings page.
+    unsafe {
+        return null<*void>()
+    }
+}
+
+extern c fn removableIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_disks_removable_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = removableActivate
+    const deact extern c fn(*void) void = removableDeactivate
+    const settings extern c fn(*void) *void = removableSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = removableIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "DisksRemovablePlugin",
+        pointerAddress(init)
+    )
+}

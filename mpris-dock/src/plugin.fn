@@ -1,0 +1,252 @@
+package singularity.plugin.mpris_dock
+
+import sinty
+import sinty.plugins as plugins
+import sit
+import sit.glib as glib
+import sit.gobject as gobject
+import std.text
+
+export c var mpContextAddr usize as singularity_plugin_mp_ctx = 0
+export c var mpExtAddr usize as singularity_plugin_mp_ext = 0
+export c var mpSubProps u32 as singularity_plugin_mp_sub_props = 0
+export c var mpSubNames u32 as singularity_plugin_mp_sub_names = 0
+
+fn mpPlayerAction(name String, method String) void {
+    const bus = match sinty.SessionBus() {
+        Some(found): found
+        None: { return }
+    }
+    bus.CallWith(
+        name,
+        "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.Player",
+        method,
+        sinty.VariantTuple0(),
+        0,
+        1000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        }
+    )
+}
+
+extern c fn mpMatches(
+    instance *void,
+    appId *const u8
+) i32 as singularity_plugin_mp_matches {
+    const id = glib.TextFromPointer(appId)
+    if !isNull(mpEntry(instance, id)) return 1
+    0
+}
+
+extern c fn mpIconOverride(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_mp_icon {
+    const id = glib.TextFromPointer(appId)
+    const entry = mpEntry(instance, id)
+    if isNull(entry) return sinty.NullObjectPointer()
+    const cover = sinty.ObjectPointer(entry, "cover")
+    if isNull(cover) return sinty.NullObjectPointer()
+    gobject.Own(cover, false)
+}
+
+extern c fn mpSuffixWidget(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_mp_suffix {
+    const id = glib.TextFromPointer(appId)
+    const entry = mpEntry(instance, id)
+    if isNull(entry) return sinty.NullObjectPointer()
+    const mprisName = sinty.ObjectText(entry, "name")
+    const status = sinty.ObjectText(entry, "status")
+    const box = sit.NewBox(.Horizontal, 2)
+    box.SetValign(.Center)
+    box.AddCssClass("dock-mpris-controls")
+    const prevName = mprisName + ""
+    const prev = sit.NewButtonFromIconName("media-skip-backward-symbolic")
+    prev.SetHasFrame(false)
+    prev.AddCssClass("dock-suffix-button")
+    discard prev.ConnectClicked(
+        fn() void capture($prevName) {
+            mpPlayerAction(prevName, "Previous")
+        }
+    )
+    box.Append(prev)
+    var playIcon = "media-playback-start-symbolic"
+    if status == "Playing" {
+        playIcon = "media-playback-pause-symbolic"
+    }
+    const ppName = mprisName + ""
+    const pp = sit.NewButtonFromIconName(playIcon)
+    pp.SetHasFrame(false)
+    pp.AddCssClass("dock-suffix-button")
+    discard pp.ConnectClicked(
+        fn() void capture($ppName) {
+            mpPlayerAction(ppName, "PlayPause")
+        }
+    )
+    box.Append(pp)
+    const nextName = mprisName + ""
+    const next = sit.NewButtonFromIconName("media-skip-forward-symbolic")
+    next.SetHasFrame(false)
+    next.AddCssClass("dock-suffix-button")
+    discard next.ConnectClicked(
+        fn() void capture($nextName) {
+            mpPlayerAction(nextName, "Next")
+        }
+    )
+    box.Append(next)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn mpIconOverlay(
+    instance *void,
+    appId *const u8
+) *void as singularity_plugin_mp_overlay {
+    discard instance
+    discard appId
+    return sinty.NullObjectPointer()
+}
+
+extern c fn mpExtIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_mp_ext_iface_init {
+    discard data
+    const m extern c fn(*void, *const u8) i32 = mpMatches
+    const io extern c fn(*void, *const u8) *void = mpIconOverride
+    const sw extern c fn(*void, *const u8) *void = mpSuffixWidget
+    const ov extern c fn(*void, *const u8) *void = mpIconOverlay
+    gobject.SetSlot(table, 0, pointerAddress(m))
+    gobject.SetSlot(table, 1, pointerAddress(io))
+    gobject.SetSlot(table, 2, pointerAddress(sw))
+    gobject.SetSlot(table, 3, pointerAddress(ov))
+}
+
+extern c fn mpActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_mp_activate {
+    discard instance
+    if isNull(context) return
+    const eInit extern c fn(*void, *void) void = mpExtIfaceInit
+    const ext = plugins.NewInterfaceObject(
+        "MprisDockExtension",
+        plugins.DockItemExtensionType(),
+        pointerAddress(eInit)
+    )
+    // SAFETY: single-threaded SIT main loop owns extension and DBus watches.
+    unsafe {
+        mpContextAddr = pointerAddress(gobject.Own(context, false))
+        mpExtAddr = pointerAddress(ext)
+        match sinty.SessionBus() {
+            Some(bus): {
+                mpSubProps = bus.Subscribe(
+                    "",
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    "/org/mpris/MediaPlayer2",
+                    "",
+                    fn(sender String, args sinty.Variant) void capture(ext) {
+                        discard sender
+                        discard args
+                        mpPollPlayers(ext)
+                    }
+                )
+                mpSubNames = bus.Subscribe(
+                    "org.freedesktop.DBus",
+                    "org.freedesktop.DBus",
+                    "NameOwnerChanged",
+                    "/org/freedesktop/DBus",
+                    "",
+                    fn(sender String, args sinty.Variant) void capture(ext) {
+                        discard sender
+                        if args.Len() > 0 && text.StartsWith(
+                            args.At(0).Text(),
+                            "org.mpris.MediaPlayer2."
+                        ) {
+                            mpPollPlayers(ext)
+                        }
+                    }
+                )
+                mpPollPlayers(ext)
+            }
+            None: {}
+        }
+        const ctx = plugins.PluginContextFrom(context, false)
+        ctx.AddDockItemExtension(ext)
+    }
+}
+
+extern c fn mpDeactivate(
+    instance *void
+) void as singularity_plugin_mp_deactivate {
+    discard instance
+    // SAFETY: single-threaded SIT main loop tears down watches and handles.
+    unsafe {
+        match sinty.SessionBus() {
+            Some(bus): {
+                if mpSubProps != 0 {
+                    bus.Unsubscribe(mpSubProps)
+                    mpSubProps = 0
+                }
+                if mpSubNames != 0 {
+                    bus.Unsubscribe(mpSubNames)
+                    mpSubNames = 0
+                }
+            }
+            None: {}
+        }
+        if mpExtAddr != 0 {
+            const ePtr = pointerFromAddress<*void>(mpExtAddr)
+            sinty.SetObjectNumber(ePtr, "closed", 1.0)
+            if mpContextAddr != 0 {
+                const ctx = plugins.PluginContextFrom(
+                    pointerFromAddress<*void>(mpContextAddr),
+                    false
+                )
+                ctx.RemoveDockItemExtension(ePtr)
+            }
+            gobject.Unref(ePtr)
+            mpExtAddr = 0
+        }
+        if mpContextAddr != 0 {
+            gobject.Unref(pointerFromAddress<*void>(mpContextAddr))
+            mpContextAddr = 0
+        }
+    }
+}
+
+extern c fn mpSettingsWidget(
+    instance *void
+) *void as singularity_plugin_mp_settings {
+    discard instance
+    return sinty.NullObjectPointer()
+}
+
+extern c fn mpIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_mp_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = mpActivate
+    const deact extern c fn(*void) void = mpDeactivate
+    const settings extern c fn(*void) *void = mpSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = mpIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "MprisDockPlugin",
+        pointerAddress(init)
+    )
+}

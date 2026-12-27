@@ -1,0 +1,67 @@
+package singularity.plugin.wallpapers_ocs
+
+import sinty
+import sinty.i18n as i18n
+import sinty.plugins as plugins
+import sit
+import sit.gobject as gobject
+
+extern c fn woActivate(
+    instance *void,
+    context *void
+) void as singularity_plugin_wo_activate {
+    if isNull(instance) || isNull(context) return
+    const owner = gobject.ObjectFrom(instance, false)
+    const host = gobject.ObjectFrom(context, false)
+    sinty.RegisterPluginWallpaper(owner, host, ocsProvider())
+}
+
+extern c fn woDeactivate(
+    instance *void
+) void as singularity_plugin_wo_deactivate {
+    if isNull(instance) return
+    const owner = gobject.ObjectFrom(instance, false)
+    sinty.RemovePluginWallpaper(owner, "ocs")
+}
+
+extern c fn woSettingsWidget(
+    instance *void
+) *void as singularity_plugin_wo_settings {
+    discard instance
+    const box = sit.NewBox(.Vertical, 8)
+    const lbl = sit.NewLabel(
+        i18n.Tr(
+            "Adds OCS network wallpapers (pling.com, opendesktop.org, " +
+            "kde-look.org) to the wallpaper browser. Requires the " +
+            "singularity-wallpaper-ocs helper."
+        )
+    )
+    lbl.SetWrap(true)
+    lbl.SetXalign(0.0)
+    box.Append(lbl)
+    gobject.Own(box.Pointer(), false)
+}
+
+extern c fn woIfaceInit(
+    table *void,
+    data *void
+) void as singularity_plugin_wo_iface_init {
+    discard data
+    const act extern c fn(*void, *void) void = woActivate
+    const deact extern c fn(*void) void = woDeactivate
+    const settings extern c fn(*void) *void = woSettingsWidget
+    gobject.SetSlot(table, 0, pointerAddress(act))
+    gobject.SetSlot(table, 1, pointerAddress(deact))
+    gobject.SetSlot(table, 2, pointerAddress(settings))
+}
+
+// Registers plugin types with libpeas-2.
+// SAFETY: module must be a live PeasObjectModule pointer.
+extern c fn RegisterTypes(module *void) void as peas_register_types {
+    const init extern c fn(*void, *void) void = woIfaceInit
+    discard plugins.RegisterPluginExtension(
+        module,
+        "WallpapersOcsPlugin",
+        pointerAddress(init)
+    )
+}
