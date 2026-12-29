@@ -4,8 +4,9 @@
 > Report bugs and request features in the
 > [Sinty Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
 
-libpeas plugins for the Sinty Desktop shell (tray icons, clipboard
-history, media controls, weather, workspaces indicator, docks and more).
+Plugins of the Sinty Desktop shell: tray icons, media controls, weather, a
+workspace indicator, docks and more. The desktop comes with all of them built
+in, so you do not have to install them.
 
 Each shell plugin is a Foundation workspace member. Build a module from
 the repository root with
@@ -38,55 +39,14 @@ Apps such as Edit load their own plugins, separate from the shell plugins above.
 
 ### Writing a plugin
 
-Plugins are [libpeas](https://gitlab.gnome.org/GNOME/libpeas) modules written in Vala or C against the app's plugin API. For Edit, that API is `singularity-edit-1` (pkg-config and Vala bindings ship with Edit): a plugin implements `Singularity.Edit.Plugin` and receives a `Host` with every open window, its workbench (side bar, inspector, bottom panel, status bar, command palette) and its documents.
+The apps are written in Foundation on the sit toolkit, and a plugin has to use the same ones. The Store has none to offer for now: the plugin API of Edit is not published yet, so a plugin cannot be built outside its repository. Edit includes four plugins, for Git, a terminal, coding agents and an HTML preview.
 
-`examples/edit-html-preview` is a complete plugin that adds a live HTML preview to Edit. Build it from its folder with:
-
-```sh
-meson setup build
-ninja -C build
-```
-
-The `.plugin` file names the module and the apps that host it:
-
-```ini
-[Plugin]
-Module=html-preview
-Name=HTML Preview
-Description=A live preview of HTML files next to the editor
-X-Singularity-Host=dev.sinty.edit
-```
-
-### Publishing
-
-1. Build the bundle for each architecture you support and attach it to a release of your own repository.
-2. Open a pull request that adds your entry to `index.json`:
-
-```json
-{
-  "id": "html-preview",
-  "module": "html-preview",
-  "name": "HTML Preview",
-  "summary": "A live preview of HTML files next to the editor",
-  "author": "Singularity",
-  "app": "dev.sinty.edit",
-  "host_dir": "edit",
-  "version": "1.0.0",
-  "icon": "text-html",
-  "bundles": {
-    "x86_64": { "url": "https://…/html-preview-1.0.0-x86_64.tar.gz", "sha256": "…" }
-  }
-}
-```
-
-3. After review, a maintainer signs the new catalog with `tools/sign-index.sh` and merges it.
-
-`app` is the application id the plugin extends, `host_dir` the folder name that app reads plugins from (`edit` for Edit), and `module` must match `Module=` in the `.plugin` file.
+An entry of `index.json` names the toolkit its plugin is written for with `"toolkit": "sit"`. The Store hides entries without it, which are written for the apps of before December 2026.
 
 ## Requirements
 
-- GTK4, libgee-0.8, libpeas-2
-- [libsingularity](https://github.com/singularityos-lab/libsingularity)
+- Foundation 1.7.1
+- [sit](https://github.com/singularityos-lab/sit) and [libsinty](https://github.com/singularityos-lab/libsinty), which Foundation downloads by itself
 
 ## License
 
