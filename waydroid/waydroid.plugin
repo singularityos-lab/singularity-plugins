@@ -1,0 +1,8 @@
+[Plugin]
+Module=waydroid
+Name=Android (Waydroid)
+Description=Start and stop Waydroid, and preload it when you log in
+Authors=Singularity Team
+Copyright=Copyright © 2026 Singularity Team
+Website=https://sinty.dev
+Builtin=false
