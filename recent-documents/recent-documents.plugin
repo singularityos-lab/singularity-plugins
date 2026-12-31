@@ -1,7 +1,11 @@
 [Plugin]
 Module=recent-documents
 Name=Recent Documents
+Name[it]=Documenti recenti
+Name[es]=Documentos recientes
 Description=Lists the last documents opened with an app in its dock menu.
+Description[it]=Elenca nel menu della dock gli ultimi documenti aperti con un'app.
+Description[es]=Muestra en el menú del dock los últimos documentos abiertos con una aplicación.
 Authors=Singularity Team
 Copyright=Copyright © 2026 Singularity Team
 Website=https://sinty.dev

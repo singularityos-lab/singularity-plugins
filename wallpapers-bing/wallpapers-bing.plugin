@@ -1,7 +1,11 @@
 [Plugin]
 Module=wallpapers-bing
 Name=Bing Wallpapers
+Name[it]=Sfondi di Bing
+Name[es]=Fondos de Bing
 Description=Browse and rotate Bing's daily wallpaper images
+Description[it]=Sfoglia e alterna le immagini del giorno di Bing
+Description[es]=Explora y alterna las imágenes del día de Bing
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

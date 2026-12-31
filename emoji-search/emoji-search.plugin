@@ -1,7 +1,11 @@
 [Plugin]
 Module=emoji-search
 Name=Emoji Search
+Name[it]=Ricerca emoji
+Name[es]=Búsqueda de emojis
 Description=Adds an "emoji" search provider - type :smile, :fire, :rocket… and pick an emoji to copy to the clipboard.
+Description[it]=Aggiunge alla ricerca le emoji: scrivi :smile, :fire o :rocket e scegline una da copiare negli appunti.
+Description[es]=Añade los emojis a la búsqueda: escribe :smile, :fire o :rocket y elige uno para copiarlo al portapapeles.
 Authors=Singularity Team
 Copyright=Copyright © 2026 Singularity Team
 Website=https://sinty.dev

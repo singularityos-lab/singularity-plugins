@@ -1,7 +1,11 @@
 [Plugin]
 Module=weather
 Name=Weather
+Name[it]=Meteo
+Name[es]=Tiempo
 Description=Shows the temperature of the place selected in Weather next to the clock
+Description[it]=Mostra accanto all'orologio la temperatura del luogo scelto in Meteo
+Description[es]=Muestra junto al reloj la temperatura del lugar elegido en Tiempo
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

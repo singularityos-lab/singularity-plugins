@@ -1,7 +1,11 @@
 [Plugin]
 Module=tailscale
 Name=Tailscale
+Name[it]=Tailscale
+Name[es]=Tailscale
 Description=Manage your Tailscale connection from Network settings
+Description[it]=Gestisci la connessione Tailscale dalle impostazioni di rete
+Description[es]=Gestiona la conexión de Tailscale desde la configuración de red
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

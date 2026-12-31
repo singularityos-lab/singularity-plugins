@@ -1,7 +1,11 @@
 [Plugin]
 Module=sensors
 Name=Sensors
+Name[it]=Sensori
+Name[es]=Sensores
 Description=Shows temperatures, CPU clock and usage in the panel
+Description[it]=Mostra nel pannello le temperature, la frequenza e l'uso della CPU
+Description[es]=Muestra en el panel las temperaturas, la frecuencia y el uso de la CPU
 Authors=Singularity Team
 Copyright=Copyright © 2026 Singularity Team
 Website=https://sinty.dev

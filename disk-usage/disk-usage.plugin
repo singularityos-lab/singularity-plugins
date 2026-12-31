@@ -1,7 +1,11 @@
 [Plugin]
 Module=disk-usage
 Name=Disk Usage
+Name[it]=Uso del disco
+Name[es]=Uso del disco
 Description=Shows disk usage for key mount points in the sidebar
+Description[it]=Mostra nella barra laterale quanto spazio occupano i dischi principali
+Description[es]=Muestra en la barra lateral el espacio usado en los discos principales
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

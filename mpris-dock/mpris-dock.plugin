@@ -1,7 +1,11 @@
 [Plugin]
 Module=mpris-dock
 Name=Music in Dock
+Name[it]=Musica nella dock
+Name[es]=Música en el dock
 Description=Replaces the dock icon of any MPRIS-capable player (Spotify, Rhythmbox, etc.) with the album art, and shows prev/play/next controls next to it.
+Description[it]=Sostituisce l'icona dei lettori compatibili con MPRIS (Spotify, Rhythmbox, ecc.) con la copertina dell'album e mostra accanto i controlli precedente, riproduci e successivo.
+Description[es]=Sustituye el icono de los reproductores compatibles con MPRIS (Spotify, Rhythmbox, etc.) por la carátula del álbum y muestra al lado los controles anterior, reproducir y siguiente.
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

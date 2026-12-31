@@ -1,7 +1,11 @@
 [Plugin]
 Module=camera-indicator
 Name=Camera in Use
+Name[it]=Fotocamera in uso
+Name[es]=Cámara en uso
 Description=Shows a dot in the top bar while an app uses the camera, with the name of the app
+Description[it]=Mostra un punto nella barra superiore quando un'app usa la fotocamera, con il nome dell'app
+Description[es]=Muestra un punto en la barra superior cuando una aplicación usa la cámara, con el nombre de la aplicación
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

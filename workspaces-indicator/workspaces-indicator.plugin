@@ -1,7 +1,11 @@
 [Plugin]
 Module=workspaces-indicator
 Name=Workspaces Indicator
+Name[it]=Indicatore degli spazi di lavoro
+Name[es]=Indicador de espacios de trabajo
 Description=Shows workspace dots in the panel for quick navigation
+Description[it]=Mostra nel pannello un punto per ogni spazio di lavoro, per spostarsi rapidamente
+Description[es]=Muestra en el panel un punto por cada espacio de trabajo para moverse con rapidez
 Authors=Mirko
 Copyright=Copyright © 2025 Mirko
 Website=https://sinty.dev

@@ -1,7 +1,11 @@
 [Plugin]
 Module=quick-notes
 Name=Quick Notes
+Name[it]=Note rapide
+Name[es]=Notas rápidas
 Description=Small sticky notes widget in the sidebar that auto-saves
+Description[it]=Un widget della barra laterale con piccole note che si salvano da sole
+Description[es]=Un widget de la barra lateral con pequeñas notas que se guardan solas
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

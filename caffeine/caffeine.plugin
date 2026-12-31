@@ -1,7 +1,11 @@
 [Plugin]
 Module=caffeine
 Name=Caffeine
+Name[it]=Caffeine
+Name[es]=Caffeine
 Description=Prevents the screen from sleeping or blanking
+Description[it]=Impedisce allo schermo di spegnersi o di andare in sospensione
+Description[es]=Impide que la pantalla se apague o se suspenda
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

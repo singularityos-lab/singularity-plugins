@@ -1,7 +1,11 @@
 [Plugin]
 Module=wallpapers-stock
 Name=Stock Photo Wallpapers
+Name[it]=Sfondi da foto stock
+Name[es]=Fondos de fotos de archivo
 Description=Search and import wallpapers from Openverse and Unsplash
+Description[it]=Cerca e importa sfondi da Openverse e Unsplash
+Description[es]=Busca e importa fondos de Openverse y Unsplash
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

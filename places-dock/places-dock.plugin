@@ -1,7 +1,11 @@
 [Plugin]
 Module=places-dock
 Name=Places in the Dock
+Name[it]=Posizioni nella dock
+Name[es]=Lugares en el dock
 Description=Lists Home, Documents, Downloads and your bookmarks in the dock menu of Files.
+Description[it]=Elenca Home, Documenti, Scaricati e i tuoi segnalibri nel menu di File nella dock.
+Description[es]=Muestra Inicio, Documentos, Descargas y tus marcadores en el menú de Archivos en el dock.
 Authors=Singularity Team
 Copyright=Copyright © 2026 Singularity Team
 Website=https://sinty.dev

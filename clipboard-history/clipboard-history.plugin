@@ -1,7 +1,11 @@
 [Plugin]
 Module=clipboard-history
 Name=Clipboard History
+Name[it]=Cronologia degli appunti
+Name[es]=Historial del portapapeles
 Description=Deprecated: clipboard history is built into the desktop. Press Super+V or open Settings, Clipboard.
+Description[it]=Superato: la cronologia degli appunti fa parte del desktop. Premi Super+V o apri Impostazioni, Appunti.
+Description[es]=Obsoleto: el historial del portapapeles forma parte del escritorio. Pulsa Super+V o abre Configuración, Portapapeles.
 Authors=Mirko
 Copyright=Copyright © 2025 Mirko
 Website=https://sinty.dev

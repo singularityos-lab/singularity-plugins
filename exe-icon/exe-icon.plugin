@@ -1,6 +1,10 @@
 [Plugin]
 Module=exe-icon
 Name=Windows Executable Icons
+Name[it]=Icone dei programmi Windows
+Name[es]=Iconos de programas de Windows
 Description=Show the embedded icon of Windows .exe files in the file manager.
+Description[it]=Mostra nel gestore dei file l'icona contenuta nei file .exe di Windows.
+Description[es]=Muestra en el gestor de archivos el icono incluido en los archivos .exe de Windows.
 Authors=Singularity
 Copyright=Copyright © Singularity

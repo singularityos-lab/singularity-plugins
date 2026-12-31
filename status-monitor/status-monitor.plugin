@@ -1,7 +1,11 @@
 [Plugin]
 Module=status-monitor
 Name=Status Monitor
+Name[it]=Monitor di stato
+Name[es]=Monitor de estado
 Description=Displays CPU usage in the panel
+Description[it]=Mostra nel pannello l'uso della CPU
+Description[es]=Muestra en el panel el uso de la CPU
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

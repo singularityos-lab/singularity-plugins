@@ -1,7 +1,11 @@
 [Plugin]
 Module=media-controls
 Name=Media Controls
+Name[it]=Controlli multimediali
+Name[es]=Controles multimedia
 Description=Shows MPRIS2 media player controls (prev, play/pause, next) in the panel
+Description[it]=Mostra nel pannello i controlli dei lettori MPRIS2 (precedente, riproduci/pausa, successivo)
+Description[es]=Muestra en el panel los controles de los reproductores MPRIS2 (anterior, reproducir/pausar, siguiente)
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

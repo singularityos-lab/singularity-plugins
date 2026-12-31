@@ -1,7 +1,11 @@
 [Plugin]
 Module=qrcodes
 Name=QR Codes
+Name[it]=Codici QR
+Name[es]=Códigos QR
 Description=Share a Wi-Fi network as a QR code from the quick settings and the saved networks in Settings
+Description[it]=Condividi una rete Wi-Fi con un codice QR dalle impostazioni rapide e dalle reti salvate nelle Impostazioni
+Description[es]=Comparte una red Wi-Fi con un código QR desde los ajustes rápidos y las redes guardadas en Configuración
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

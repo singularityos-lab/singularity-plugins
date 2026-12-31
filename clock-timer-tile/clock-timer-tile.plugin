@@ -1,7 +1,11 @@
 [Plugin]
 Module=clock-timer-tile
 Name=Timer Tile
+Name[it]=Riquadro Timer
+Name[es]=Botón de temporizador
 Description=A quick settings tile that starts a timer in Clock
+Description[it]=Un riquadro delle impostazioni rapide che avvia un timer in Orologio
+Description[es]=Un botón de los ajustes rápidos que inicia un temporizador en Reloj
 Authors=Singularity Team
 Website=https://sinty.dev
 X-Singularity-App=dev.sinty.clock

@@ -1,7 +1,11 @@
 [Plugin]
 Module=backups-status
 Name=Backups Status
+Name[it]=Stato dei backup
+Name[es]=Estado de las copias
 Description=A quick settings tile for Backups and a top bar indicator while a backup runs
+Description[it]=Un riquadro di Backup nelle impostazioni rapide e un indicatore nella barra superiore mentre un backup è in corso
+Description[es]=Un botón de Copias de seguridad en los ajustes rápidos y un indicador en la barra superior mientras se hace una copia
 Authors=Singularity Team
 Copyright=Copyright © 2026 Singularity Team
 Website=https://sinty.dev

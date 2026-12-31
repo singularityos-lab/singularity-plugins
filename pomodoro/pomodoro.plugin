@@ -1,7 +1,11 @@
 [Plugin]
 Module=pomodoro
 Name=Pomodoro
+Name[it]=Pomodoro
+Name[es]=Pomodoro
 Description=Deprecated: the Pomodoro timer is part of Clock. Use the Timer tile in Quick Settings.
+Description[it]=Superato: il timer Pomodoro fa parte di Orologio. Usa il riquadro Timer nelle impostazioni rapide.
+Description[es]=Obsoleto: el temporizador Pomodoro forma parte de Reloj. Usa el botón de temporizador en los ajustes rápidos.
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

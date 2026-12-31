@@ -1,7 +1,11 @@
 [Plugin]
 Module=tray-icons
 Name=Tray Icons
+Name[it]=Icone dell'area di notifica
+Name[es]=Iconos de la bandeja
 Description=Shows system tray icons from other applications
+Description[it]=Mostra le icone che le altre app mettono nell'area di notifica
+Description[es]=Muestra los iconos que otras aplicaciones ponen en la bandeja del sistema
 Authors=Mirko
 Copyright=Copyright © 2025 Mirko
 Website=https://sinty.dev

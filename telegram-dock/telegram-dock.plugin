@@ -1,7 +1,11 @@
 [Plugin]
 Module=telegram-dock
 Name=Messaging in Dock
+Name[it]=Messaggi nella dock
+Name[es]=Mensajes en el dock
 Description=Shows unread chats from any messaging app (Telegram, Signal, Element, Slack, ...) as round avatar bubbles next to the app's dock icon. Auto-detects messaging apps via their .desktop Categories (InstantMessaging / Chat / IRCClient). Driven by desktop notifications - no login required.
+Description[it]=Mostra le chat non lette delle app di messaggistica (Telegram, Signal, Element, Slack, ...) come bolle con l'avatar accanto all'icona dell'app nella dock. Riconosce le app dalle categorie del file .desktop (InstantMessaging, Chat, IRCClient) e usa le notifiche del desktop: non serve accedere.
+Description[es]=Muestra los chats sin leer de las aplicaciones de mensajería (Telegram, Signal, Element, Slack, ...) como burbujas con el avatar junto al icono de la aplicación en el dock. Reconoce las aplicaciones por las categorías del archivo .desktop (InstantMessaging, Chat, IRCClient) y usa las notificaciones del escritorio: no hay que iniciar sesión.
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev

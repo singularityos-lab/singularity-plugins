@@ -1,7 +1,11 @@
 [Plugin]
 Module=wallpapers-ocs
 Name=OCS Network Wallpapers
+Name[it]=Sfondi della rete OCS
+Name[es]=Fondos de la red OCS
 Description=Browse and import wallpapers from OCS networks (pling.com, opendesktop.org, kde-look.org)
+Description[it]=Sfoglia e importa sfondi dalle reti OCS (pling.com, opendesktop.org, kde-look.org)
+Description[es]=Explora e importa fondos de las redes OCS (pling.com, opendesktop.org, kde-look.org)
 Authors=Singularity Team
 Copyright=Copyright © 2025 Singularity Team
 Website=https://sinty.dev
